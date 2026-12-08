@@ -1,0 +1,20 @@
+{
+  "width": 2484,
+  "height": 2497,
+  "cell_m": 10.0,
+  "box": {
+    "west": 146.22,
+    "east": 146.5,
+    "north": -37.04,
+    "south": -37.265
+  },
+  "centre": {
+    "lon": 146.36,
+    "lat": -37.1525
+  },
+  "min": 314.83856201171875,
+  "max": 1801.8238525390625,
+  "layout": "float32 LE, row 0 = north, col 0 = west",
+  "source": "Vicmap Elevation DEM 10m via Vicmap as a Service tiles, zoom 14",
+  "attribution": "Elevation (c) State of Victoria (DEECA), CC BY 4.0"
+}

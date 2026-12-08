@@ -1,0 +1,25 @@
+# Godot
+.godot/
+build/
+*.tmp
+
+# Downloaded source layers and intermediate grids: rebuild with the tools/ scripts
+data/cache/
+data/vector/
+data/dem_hillshade.png
+data/dem_hillshade.png.import
+data/grid/*
+# ...except the grids the game loads
+!data/grid/grid.json
+!data/grid/fuel_stats.json
+!data/grid/cover.rgba8
+!data/grid/history.rgba8
+!data/grid/mask10.rgba8
+!data/grid/lines5.rg8
+!data/grid/fuel.rgba8
+!data/grid/evc.u8
+!data/grid/fuel_bark.u8
+!data/grid/fuel_elevated.u8
+
+# Python
+__pycache__/

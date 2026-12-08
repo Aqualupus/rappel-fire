@@ -1,0 +1,42 @@
+{
+  "_about": [
+    "Fuel model following the PHOENIX RapidFire method (TRG ch.4-5):",
+    "each stratum's hazard class HC (0-5) = r * (1 - exp(-k * t)) + c, t = years since last fire.",
+    "Loads (t/ha) from HC: surface ls = -22.17*HC / (-9.605 + HC); elevated le = 11.49 / (1 + 1107.8*exp(-1.78*HC));",
+    "bark lb = 7.431 / (1 + 937.8*exp(-1.905*HC)).",
+    "Fuel type codes/names are PHOENIX's (Table 3). The r/c/k values, heights, wrf and moisture offsets are OUR ESTIMATES",
+    "(PHOENIX's FuelTypes.xml values are not published). Replace them here if better figures turn up.",
+    "eq = equilibrium hazard class (r + c). c = hazard class just after fire. k = per year.",
+    "wrf = wind reduction factor (10 m open wind / 1.5 m wind under canopy). canopy_m = canopy height for visuals and spotting height.",
+    "moist_pct = added to dead fuel moisture (wet/sheltered fuels). bark_kind drives ember type: stringy = many short-range embers, ribbon = few long-range embers.",
+    "grass = true: CSIRO grassland model with curing; surface HC used for grass load."
+  ],
+  "game_season": 2027,
+  "unburnt_years": 80,
+  "types": {
+    "0":  {"name": "No fuel (water, sealed road, bare)", "grass": false, "surface": [0, 0, 0], "elevated": [0, 0, 0], "bark": [0, 0, 0], "wrf": 1, "canopy_m": 0, "moist_pct": 0, "bark_kind": "none"},
+    "8":  {"name": "Dry Open Forest shrub/herbs", "grass": false, "surface": [3.0, 0.5, 0.30], "elevated": [2.5, 0.0, 0.15], "bark": [2.5, 1.0, 0.10], "wrf": 3.0, "canopy_m": 22, "moist_pct": 0, "bark_kind": "stringy"},
+    "7":  {"name": "Forest herb-rich", "grass": false, "surface": [3.0, 0.5, 0.30], "elevated": [2.0, 0.0, 0.15], "bark": [2.0, 1.0, 0.10], "wrf": 3.5, "canopy_m": 28, "moist_pct": 2, "bark_kind": "stringy"},
+    "45": {"name": "Dry Forest shrubs", "grass": false, "surface": [3.0, 0.5, 0.25], "elevated": [3.5, 0.0, 0.15], "bark": [3.0, 1.0, 0.10], "wrf": 3.0, "canopy_m": 20, "moist_pct": 0, "bark_kind": "stringy"},
+    "12": {"name": "Damp Forest shrub", "grass": false, "surface": [3.5, 0.5, 0.25], "elevated": [3.5, 0.0, 0.12], "bark": [1.5, 1.0, 0.10], "wrf": 4.0, "canopy_m": 35, "moist_pct": 4, "bark_kind": "ribbon"},
+    "11": {"name": "Wet Forest shrub & wiregrass", "grass": false, "surface": [4.0, 0.5, 0.20], "elevated": [4.0, 0.0, 0.10], "bark": [1.5, 0.5, 0.10], "wrf": 5.0, "canopy_m": 45, "moist_pct": 7, "bark_kind": "ribbon"},
+    "13": {"name": "Riparian Forest shrub", "grass": false, "surface": [3.0, 0.5, 0.25], "elevated": [3.0, 0.0, 0.15], "bark": [1.5, 1.0, 0.10], "wrf": 4.0, "canopy_m": 30, "moist_pct": 6, "bark_kind": "ribbon"},
+    "18": {"name": "High Elevation Woodland shrub (snow gum)", "grass": false, "surface": [2.5, 0.5, 0.20], "elevated": [3.0, 0.0, 0.10], "bark": [1.0, 0.5, 0.10], "wrf": 2.5, "canopy_m": 10, "moist_pct": 3, "bark_kind": "ribbon"},
+    "9":  {"name": "Woodland Grass/Herb-rich", "grass": false, "surface": [2.5, 0.5, 0.50], "elevated": [1.0, 0.0, 0.20], "bark": [2.0, 0.5, 0.10], "wrf": 2.0, "canopy_m": 18, "moist_pct": 0, "bark_kind": "stringy"},
+    "2":  {"name": "Moist Woodland", "grass": false, "surface": [2.5, 0.5, 0.35], "elevated": [2.5, 0.0, 0.15], "bark": [1.5, 0.5, 0.10], "wrf": 2.5, "canopy_m": 18, "moist_pct": 5, "bark_kind": "ribbon"},
+    "5":  {"name": "Woodland Heath", "grass": false, "surface": [3.0, 0.5, 0.30], "elevated": [3.5, 0.0, 0.20], "bark": [1.5, 0.5, 0.10], "wrf": 2.5, "canopy_m": 12, "moist_pct": 0, "bark_kind": "stringy"},
+    "14": {"name": "Riparian shrubland", "grass": false, "surface": [2.5, 0.5, 0.30], "elevated": [3.5, 0.0, 0.20], "bark": [0, 0, 0], "wrf": 1.5, "canopy_m": 4, "moist_pct": 6, "bark_kind": "none"},
+    "16": {"name": "High Elevation Grassland", "grass": true, "surface": [2.0, 0.5, 0.80], "elevated": [0, 0, 0], "bark": [0, 0, 0], "wrf": 1.0, "canopy_m": 0, "moist_pct": 3, "bark_kind": "none"},
+    "20": {"name": "Temperate Grassland / pasture", "grass": true, "surface": [1.2, 0.3, 1.00], "elevated": [0, 0, 0], "bark": [0, 0, 0], "wrf": 1.0, "canopy_m": 0, "moist_pct": 0, "bark_kind": "none"}
+  },
+  "evc_to_fuel": {
+    "_note": "EVC number -> PHOENIX fuel code. Our mapping (the official ~900 EVC table is not public). 0/missing EVC = cleared land -> 20.",
+    "47": 8, "23": 7, "21": 45, "22": 8, "38": 12, "36": 18, "29": 12, "30": 11, "20": 45,
+    "18": 13, "175": 9, "44": 16, "43": 18, "56": 2, "83": 2, "55": 9, "41": 14, "84": 14, "48": 5,
+    "none": 20
+  },
+  "roads": {
+    "_note": "Fraction of surface/elevated fuel left in a 10 m cell crossed by a road of this Vicmap class.",
+    "2": 0.0, "3": 0.0, "4": 0.2, "5": 0.3, "6": 0.4, "7": 0.5, "8": 0.5, "9": 0.6
+  }
+}

@@ -1,0 +1,10 @@
+* text=auto
+*.gd text eol=lf
+*.gdshader text eol=lf
+*.glsl text eol=lf
+*.r32 binary
+*.rgba8 binary
+*.rg8 binary
+*.u8 binary
+*.u16 binary
+*.png binary

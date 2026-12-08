@@ -1,0 +1,56 @@
+; Engine configuration file.
+
+config_version=5
+
+[application]
+
+config/name="Rappel: Fireline"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7", "Forward Plus")
+
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/stretch/aspect="expand"
+
+[physics]
+
+3d/physics_engine="Jolt Physics"
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+anti_aliasing/quality/msaa_3d=2
+textures/default_filters/anisotropic_filtering_level=4
+
+[shader_globals]
+
+fire_t={
+"type": "sampler2D",
+"value": ""
+}
+fire_info={
+"type": "sampler2D",
+"value": ""
+}
+fire_coarse={
+"type": "sampler2D",
+"value": ""
+}
+fire_now={
+"type": "float",
+"value": 0.0
+}
+fire_on={
+"type": "bool",
+"value": false
+}
+daylight={
+"type": "float",
+"value": 1.0
+}
+fire_map={
+"type": "vec4",
+"value": Vector4(10, 2484, 2497, 20)
+}

@@ -1,0 +1,174 @@
+{
+ "evc": [
+  null,
+  {
+   "evc": 18,
+   "name": "Riparian Forest",
+   "group": "Riparian Scrubs or Swampy Scrubs and Woodlands",
+   "subgroup": " "
+  },
+  {
+   "evc": 20,
+   "name": "Heathy Dry Forest",
+   "group": "Dry Forests",
+   "subgroup": "Exposed and/or lower altitude"
+  },
+  {
+   "evc": 21,
+   "name": "Shrubby Dry Forest",
+   "group": "Dry Forests",
+   "subgroup": "Sheltered and/or higher altitude"
+  },
+  {
+   "evc": 22,
+   "name": "Grassy Dry Forest",
+   "group": "Dry Forests",
+   "subgroup": "Exposed and/or lower altitude"
+  },
+  {
+   "evc": 23,
+   "name": "Herb-rich Foothill Forest",
+   "group": "Dry Forests",
+   "subgroup": "Sheltered and/or higher altitude"
+  },
+  {
+   "evc": 29,
+   "name": "Damp Forest",
+   "group": "Wet or Damp Forests",
+   "subgroup": "Damp"
+  },
+  {
+   "evc": 30,
+   "name": "Wet Forest",
+   "group": "Wet or Damp Forests",
+   "subgroup": "Wet"
+  },
+  {
+   "evc": 36,
+   "name": "Montane Dry Woodland",
+   "group": "Montane Grasslands, Shrublands or Woodlands",
+   "subgroup": "Woodlands"
+  },
+  {
+   "evc": 38,
+   "name": "Montane Damp Forest",
+   "group": "Wet or Damp Forests",
+   "subgroup": "Damp"
+  },
+  {
+   "evc": 41,
+   "name": "Montane Riparian Thicket",
+   "group": "Riparian Scrubs or Swampy Scrubs and Woodlands",
+   "subgroup": " "
+  },
+  {
+   "evc": 43,
+   "name": "Sub-alpine Woodland",
+   "group": "Sub-alpine Grasslands, Shrublands or Woodlands",
+   "subgroup": "Woodlands"
+  },
+  {
+   "evc": 44,
+   "name": "Sub-alpine Treeless Vegetation",
+   "group": "Sub-alpine Grasslands, Shrublands or Woodlands",
+   "subgroup": "Shrublands or Grasslands"
+  },
+  {
+   "evc": 47,
+   "name": "Valley Grassy Forest",
+   "group": "Dry Forests",
+   "subgroup": "Sheltered and/or higher altitude"
+  },
+  {
+   "evc": 48,
+   "name": "Heathy Woodland",
+   "group": "Heathy Woodlands",
+   "subgroup": "Dry and/or better drained"
+  },
+  {
+   "evc": 55,
+   "name": "Plains Grassy Woodland",
+   "group": "Plains Woodlands or Forests",
+   "subgroup": "Freely-draining"
+  },
+  {
+   "evc": 56,
+   "name": "Floodplain Riparian Woodland",
+   "group": "Riverine Grassy Woodlands or Forests",
+   "subgroup": "Creekline and/or swampy"
+  },
+  {
+   "evc": 83,
+   "name": "Swampy Riparian Woodland",
+   "group": "Riparian Scrubs or Swampy Scrubs and Woodlands",
+   "subgroup": " "
+  },
+  {
+   "evc": 84,
+   "name": "Riparian Forest/Swampy Riparian Woodland/Riparian Shrubland/Riverine Escarpment Scrub Mosaic",
+   "group": "Riparian Scrubs or Swampy Scrubs and Woodlands",
+   "subgroup": " "
+  },
+  {
+   "evc": 175,
+   "name": "Grassy Woodland",
+   "group": "Lower Slopes or Hills Woodlands",
+   "subgroup": "Grassy"
+  }
+ ],
+ "burn_severity": [
+  {
+   "code": "NONE",
+   "desc": ""
+  },
+  {
+   "code": "BURNT_1",
+   "desc": "crown burnt (high severity)"
+  },
+  {
+   "code": "BURNT_2F",
+   "desc": "crown fully scorched"
+  },
+  {
+   "code": "BURNT_2P",
+   "desc": "crown partly scorched"
+  },
+  {
+   "code": "BURNT_2",
+   "desc": "crown scorched"
+  },
+  {
+   "code": "BURNT_3",
+   "desc": "understorey burnt, canopy unburnt (low severity)"
+  },
+  {
+   "code": "BURNT_FOREST",
+   "desc": "burnt forest, severity unclassified"
+  },
+  {
+   "code": "BURNT_UNKNOWN",
+   "desc": "burnt, severity unknown"
+  }
+ ],
+ "burn_type": [
+  null,
+  "bushfire",
+  "planned burn"
+ ],
+ "tree_density": [
+  "none",
+  "sparse",
+  "medium",
+  "dense"
+ ],
+ "water": [
+  "none",
+  "water body",
+  "watercourse"
+ ],
+ "roads": "class_code from Vicmap Transport: 2 highway/arterial .. 5 collector .. 7 minor .. 9 track/trail; 0 none",
+ "width": 2484,
+ "height": 2497,
+ "cell_m": 10.0,
+ "attribution": "Vegetation, fire history, roads, water, buildings (c) State of Victoria, CC BY 4.0"
+}

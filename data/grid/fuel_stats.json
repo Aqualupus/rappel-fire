@@ -1,0 +1,142 @@
+{
+ "0": {
+  "name": "No fuel (water, sealed road, bare)",
+  "cells": 25494,
+  "area_km2": 2.5,
+  "mean_years_since_fire": 50.4,
+  "surface_t_ha": 0.0,
+  "elevated_t_ha": 0.0,
+  "bark_t_ha": 0.0,
+  "equilibrium_surface": 0.0
+ },
+ "8": {
+  "name": "Dry Open Forest shrub/herbs",
+  "cells": 190589,
+  "area_km2": 19.1,
+  "mean_years_since_fire": 51.9,
+  "surface_t_ha": 12.4,
+  "elevated_t_ha": 0.7,
+  "bark_t_ha": 2.5,
+  "equilibrium_surface": 12.7
+ },
+ "7": {
+  "name": "Forest herb-rich",
+  "cells": 1711970,
+  "area_km2": 171.2,
+  "mean_years_since_fire": 30.1,
+  "surface_t_ha": 12.5,
+  "elevated_t_ha": 0.3,
+  "bark_t_ha": 1.2,
+  "equilibrium_surface": 12.7
+ },
+ "45": {
+  "name": "Dry Forest shrubs",
+  "cells": 1263380,
+  "area_km2": 126.3,
+  "mean_years_since_fire": 20.4,
+  "surface_t_ha": 12.0,
+  "elevated_t_ha": 2.3,
+  "bark_t_ha": 3.0,
+  "equilibrium_surface": 12.7
+ },
+ "12": {
+  "name": "Damp Forest shrub",
+  "cells": 792824,
+  "area_km2": 79.3,
+  "mean_years_since_fire": 20.9,
+  "surface_t_ha": 15.3,
+  "elevated_t_ha": 2.2,
+  "bark_t_ha": 0.5,
+  "equilibrium_surface": 15.8
+ },
+ "11": {
+  "name": "Wet Forest shrub & wiregrass",
+  "cells": 39522,
+  "area_km2": 4.0,
+  "mean_years_since_fire": 24.5,
+  "surface_t_ha": 19.0,
+  "elevated_t_ha": 3.6,
+  "bark_t_ha": 0.2,
+  "equilibrium_surface": 19.5
+ },
+ "13": {
+  "name": "Riparian Forest shrub",
+  "cells": 96145,
+  "area_km2": 9.6,
+  "mean_years_since_fire": 36.4,
+  "surface_t_ha": 12.5,
+  "elevated_t_ha": 1.5,
+  "bark_t_ha": 0.6,
+  "equilibrium_surface": 12.7
+ },
+ "18": {
+  "name": "High Elevation Woodland shrub (snow gum)",
+  "cells": 1334828,
+  "area_km2": 133.5,
+  "mean_years_since_fire": 25.2,
+  "surface_t_ha": 9.7,
+  "elevated_t_ha": 1.0,
+  "bark_t_ha": 0.1,
+  "equilibrium_surface": 10.1
+ },
+ "9": {
+  "name": "Woodland Grass/Herb-rich",
+  "cells": 8043,
+  "area_km2": 0.8,
+  "mean_years_since_fire": 72.4,
+  "surface_t_ha": 10.1,
+  "elevated_t_ha": 0.1,
+  "bark_t_ha": 0.8,
+  "equilibrium_surface": 10.1
+ },
+ "2": {
+  "name": "Moist Woodland",
+  "cells": 2234,
+  "area_km2": 0.2,
+  "mean_years_since_fire": 67.0,
+  "surface_t_ha": 10.1,
+  "elevated_t_ha": 0.8,
+  "bark_t_ha": 0.3,
+  "equilibrium_surface": 10.1
+ },
+ "5": {
+  "name": "Woodland Heath",
+  "cells": 1026,
+  "area_km2": 0.1,
+  "mean_years_since_fire": 19.8,
+  "surface_t_ha": 12.7,
+  "elevated_t_ha": 3.3,
+  "bark_t_ha": 0.2,
+  "equilibrium_surface": 12.7
+ },
+ "14": {
+  "name": "Riparian shrubland",
+  "cells": 20339,
+  "area_km2": 2.0,
+  "mean_years_since_fire": 28.7,
+  "surface_t_ha": 10.0,
+  "elevated_t_ha": 3.3,
+  "bark_t_ha": 0.0,
+  "equilibrium_surface": 10.1
+ },
+ "16": {
+  "name": "High Elevation Grassland",
+  "cells": 40702,
+  "area_km2": 4.1,
+  "mean_years_since_fire": 43.2,
+  "surface_t_ha": 7.8,
+  "elevated_t_ha": 0.0,
+  "bark_t_ha": 0.0,
+  "equilibrium_surface": 7.8
+ },
+ "20": {
+  "name": "Temperate Grassland / pasture",
+  "cells": 675452,
+  "area_km2": 67.5,
+  "mean_years_since_fire": 78.4,
+  "surface_t_ha": 4.1,
+  "elevated_t_ha": 0.0,
+  "bark_t_ha": 0.0,
+  "equilibrium_surface": 4.1
+ }
+}

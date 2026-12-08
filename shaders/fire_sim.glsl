@@ -1,0 +1,332 @@
+#[compute]
+#version 450
+// Bushfire spread on the 10 m grid, PHOENIX-style.
+//   forest: McArthur Mk5 (FFDI with wind adjusted by the fuel's wind reduction
+//           factor, ROS = 0.0012 FFDI W), flame height decides whether elevated
+//           and bark fuel join in
+//   grass:  CSIRO grassland model (Cheney et al. 1998) with curing (Cruz 2015)
+//   slope:  ROS x exp(0.069 * slope deg) along each spread direction
+//   shape:  elliptical spread with length:breadth from wind speed
+//   embers: PHOENIX ember production / launch / viability on a 200 m grid
+// Arrival time is relaxed over a 16-neighbour stencil (8 + knight moves).
+//
+// modes: 0 spread, 1 stats, 2 coarse grid + embers, 3 ignite disc, 4 reset
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, r32f) uniform restrict image2D t_img;       // arrival time (s); NEVER = not reached
+layout(set = 0, binding = 1, rgba8) uniform restrict image2D info_img;   // log intensity, flame/60 m, severity/3, flags/255
+layout(set = 0, binding = 2, rgba8) uniform restrict image2D fuel_img;   // surface, elevated, bark (t/ha x10 /255), fuel code
+layout(set = 0, binding = 3, r32f) uniform restrict readonly image2D h_img;
+layout(set = 0, binding = 4, std430) restrict readonly buffer Lut { vec4 lut[]; };  // per code: (wrf, moist, canopy, grass), (bark kind, grazed, 0, 0)
+layout(set = 0, binding = 5, std430) restrict buffer Coarse { uint coarse[]; };     // 8 per 200 m cell
+layout(set = 0, binding = 6, std430) restrict buffer Stats { uint stats[]; };
+layout(set = 0, binding = 7, rgba16f) uniform restrict writeonly image2D coarse_img;
+
+layout(push_constant, std430) uniform PC {
+	int mode; int ox; int oy; int w; int h; int p0; int step; int flags;
+	float t_now; float spot_dt; float u10; float wtx;
+	float wtz; float temp; float dew; float df;
+	float curing; float h_ref; float sun; float sample_p;
+	float spot_rate; float cell; float win_forest; float win_grass;
+} pc;
+
+const int CO = 20;
+const uint FRONT_CAP = 16384u;
+const uint PLUME_CAP = 4096u;
+const uint HEADER = 16u;
+const float NEVER = 1e9;
+const float LOG_I = 11.5129; // ln(100001)
+
+// coarse cell slots
+const uint C_BURNING = 0u, C_SUM_I = 1u, C_MAX_I = 2u, C_BARK = 3u, C_FLAME = 4u, C_BURNT = 5u, C_SMOULDER = 6u, C_KIND = 7u;
+
+const ivec2 OFS[16] = ivec2[16](
+	ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1),
+	ivec2(1, 1), ivec2(1, -1), ivec2(-1, 1), ivec2(-1, -1),
+	ivec2(2, 1), ivec2(2, -1), ivec2(-2, 1), ivec2(-2, -1),
+	ivec2(1, 2), ivec2(1, -2), ivec2(-1, 2), ivec2(-1, -2));
+
+uint pcg(uint v) {
+	uint s = v * 747796405u + 2891336453u;
+	uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+	return (w >> 22u) ^ w;
+}
+float rnd(inout uint s) { s = pcg(s); return float(s) / 4294967295.0; }
+
+bool inside(ivec2 c, ivec2 sz) { return c.x >= 0 && c.y >= 0 && c.x < sz.x && c.y < sz.y; }
+bool burnable(vec4 f) { return f.a > 0.5 / 255.0 && f.r > 0.5 / 255.0; }
+int code_of(vec4 f) { return int(f.a * 255.0 + 0.5); }
+
+struct Head {
+	float ros;     // head rate of spread, km/h (flat ground)
+	float lb;      // length : breadth
+	float w;       // fuel feeding the spread, t/ha
+	float wtot;    // fuel consumed (adds bark), t/ha
+	float ign;     // chance an ember landing here starts a fire
+	bool grass;
+	float canopy;
+	float hc;      // ground height
+};
+
+Head head_fire(ivec2 c, vec4 f) {
+	Head o;
+	int code = code_of(f);
+	vec4 L0 = lut[code * 2];
+	vec4 L1 = lut[code * 2 + 1];
+	float ws = f.r * 25.5, we = f.g * 25.5, wb = f.b * 25.5;
+	ivec2 mx = imageSize(h_img) - 1;
+	o.hc = imageLoad(h_img, c).r;
+	// air at this elevation: 6.5 C/km lapse from the reference station, same dew point
+	float T = pc.temp - 0.0065 * (o.hc - pc.h_ref);
+	float dew = min(pc.dew, T - 0.5);
+	float rh = clamp(100.0 * exp(17.625 * dew / (243.04 + dew) - 17.625 * T / (243.04 + T)), 2.0, 100.0);
+	// sunny north faces dry out; shaded south faces stay moister
+	float hn = imageLoad(h_img, clamp(c + ivec2(0, -1), ivec2(0), mx)).r;
+	float hs = imageLoad(h_img, clamp(c + ivec2(0, 1), ivec2(0), mx)).r;
+	float he = imageLoad(h_img, clamp(c + ivec2(1, 0), ivec2(0), mx)).r;
+	float hw = imageLoad(h_img, clamp(c + ivec2(-1, 0), ivec2(0), mx)).r;
+	vec2 g = vec2(he - hw, hs - hn) / (2.0 * pc.cell);
+	float steep = length(g);
+	float north = steep > 1e-4 ? g.y / steep : 0.0;
+	float moist = L0.y - 3.0 * north * (steep / sqrt(1.0 + steep * steep)) * pc.sun;
+	o.grass = L0.w > 0.5;
+	o.canopy = L0.z;
+	float U = pc.u10;
+	if (o.grass) {
+		float mf = 9.575 - 0.19625 * T + 0.1356 * rh + moist;
+		float phim = mf < 12.0 ? exp(-0.108 * mf) : (U <= 10.0 ? 0.684 - 0.0342 * mf : 0.547 - 0.0228 * mf);
+		phim = max(phim, 0.0);
+		float cur = pc.curing - (code == 16 ? 15.0 : 0.0);   // alpine snowgrass stays greener
+		float phic = 1.036 / (1.0 + 103.989 * exp(-0.0996 * (cur - 20.1)));
+		float r;
+		if (ws < 1.5)                      // eaten out
+			r = U < 5.0 ? 0.055 + 0.184 * U : 0.55 + 0.357 * pow(U - 5.0, 0.844);
+		else if (L1.y > 0.5 || ws < 4.0)   // grazed / cut
+			r = U < 5.0 ? 0.054 + 0.209 * U : 1.1 + 0.715 * pow(U - 5.0, 0.844);
+		else                                // natural
+			r = U < 5.0 ? 0.054 + 0.269 * U : 1.4 + 0.838 * pow(U - 5.0, 0.844);
+		o.ros = r * phim * phic;
+		o.lb = U < 5.0 ? 1.0 + 0.26 * U : 1.1 * pow(U, 0.464);
+		o.w = ws;
+		o.wtot = ws;
+		o.ign = clamp(phim * phic * 1.1 - 0.1, 0.0, 0.9);
+	} else {
+		// Mk5 was built for a forest with a wind reduction factor of 3
+		float V = min(U * 3.0 / max(L0.x, 0.5), 70.0);
+		float ffdi = 2.0 * exp(-0.45 + 0.987 * log(max(pc.df, 0.1)) - 0.0345 * rh + 0.0338 * T + 0.0234 * V);
+		ffdi *= exp(-0.1035 * moist);   // ~3 % RH per 1 % extra fuel moisture
+		float rs = 0.0012 * ffdi * ws;
+		float fh = 13.0 * rs + 0.24 * ws - 2.0;
+		float avail = clamp(fh - 1.0, 0.0, 1.0);   // flames < 1 m: surface only; > 2 m: all strata
+		o.w = ws + avail * we;
+		o.wtot = o.w + avail * wb;
+		o.ros = ffdi < 1.0 ? 0.0 : 0.0012 * ffdi * o.w;
+		o.lb = min(1.0 + 0.0012 * pow(U, 2.154), 8.0);
+		o.ign = clamp((ffdi - 5.0) / 45.0, 0.0, 0.85);
+	}
+	return o;
+}
+
+void write_info(ivec2 c, float I, float flame, int sev, int flags) {
+	imageStore(info_img, c, vec4(log(I + 1.0) / LOG_I, clamp(flame / 60.0, 0.0, 1.0), float(sev) / 3.0, float(flags) / 255.0));
+}
+
+// ------------------------------------------------------------------ spread
+void spread(ivec2 c) {
+	ivec2 sz = imageSize(t_img);
+	float Tc = imageLoad(t_img, c).r;
+	if (Tc <= pc.t_now) return;
+	vec4 f = imageLoad(fuel_img, c);
+	if (!burnable(f)) return;
+
+	// which of the 8 cells around can carry fire (stops corner-cutting across breaks)
+	bool nb[9];
+	for (int y = -1; y <= 1; y++)
+		for (int x = -1; x <= 1; x++) {
+			ivec2 q = c + ivec2(x, y);
+			nb[(y + 1) * 3 + x + 1] = inside(q, sz) && burnable(imageLoad(fuel_img, q));
+		}
+
+	Head hd = head_fire(c, f);
+	if (hd.ros <= 0.0) {
+		if (Tc < NEVER) imageStore(t_img, c, vec4(NEVER));
+		return;
+	}
+	float e = sqrt(max(1.0 - 1.0 / (hd.lb * hd.lb), 0.0));
+	vec2 wt = vec2(pc.wtx, pc.wtz);
+	float best = NEVER, best_r = 0.0;
+	for (int k = 0; k < 16; k++) {
+		ivec2 o = OFS[k];
+		ivec2 n = c - o;
+		if (!inside(n, sz)) continue;
+		float Tn = imageLoad(t_img, n).r;
+		if (Tn > pc.t_now) continue;
+		if (k >= 4) {
+			// cells this step passes between, relative to c
+			ivec2 a, b;
+			if (k < 8) { a = ivec2(0, -o.y); b = ivec2(-o.x, 0); }
+			else if (abs(o.x) == 2) { a = -ivec2(sign(o.x), o.y); b = -ivec2(sign(o.x), 0); }
+			else { a = -ivec2(o.x, sign(o.y)); b = -ivec2(0, sign(o.y)); }
+			if (!nb[(a.y + 1) * 3 + a.x + 1] && !nb[(b.y + 1) * 3 + b.x + 1]) continue;
+		}
+		// a burnt-out cell stops feeding its neighbours after a while (grass quickly, forest logs smoulder)
+		int fl = int(imageLoad(info_img, n).a * 255.0 + 0.5);
+		if (pc.t_now - Tn > ((fl & 1) != 0 ? pc.win_grass : pc.win_forest)) continue;
+		float len = length(vec2(o));
+		float d = len * pc.cell;
+		vec2 dir = vec2(o) / len;
+		// each stencil direction stands for its ~26 degree sector: take the best rate in it,
+		// otherwise a narrow wind-driven ellipse falls between directions and the head stalls
+		float ang = max(acos(clamp(dot(dir, wt), -1.0, 1.0)) - 0.232, 0.0);
+		float r = hd.ros * (1.0 - e) / (1.0 - e * cos(ang));
+		// slope over ~30 m (one cell beyond each end) so 10 m gully noise doesn't dominate
+		ivec2 mxs = sz - 1;
+		float s = degrees(atan((imageLoad(h_img, clamp(c + o, ivec2(0), mxs)).r
+			- imageLoad(h_img, clamp(n - o, ivec2(0), mxs)).r) / (3.0 * d)));
+		if ((pc.flags & 1) == 0) r *= exp(0.069 * clamp(s, -20.0, 30.0));   // flag 1: flat ground (testing)
+		float rms = r / 3.6;
+		float cand = Tn + d / max(rms, 1e-6);
+		if (cand < best) { best = cand; best_r = rms; }
+	}
+	imageStore(t_img, c, vec4(best));
+	if (best <= pc.t_now) {
+		float I = 18600.0 * hd.wtot * 0.1 * best_r;      // Byram, kW/m
+		float rk = best_r * 3.6;
+		float fh = hd.grass ? 0.0775 * pow(I, 0.46) : max(13.0 * rk + 0.24 * hd.wtot - 2.0, 0.0775 * pow(I, 0.46) * 0.6);
+		int sev = 1;
+		if (hd.canopy > 0.0) {
+			float scorch = 0.1483 * pow(I, 0.667);         // Van Wagner scorch height, m
+			if (fh >= 0.6 * hd.canopy || I >= 12000.0) sev = 3;
+			else if (scorch >= hd.canopy * 0.8) sev = 2;
+		}
+		write_info(c, I, fh, sev, (hd.grass ? 1 : 0) | (sev == 3 ? 4 : 0));
+	}
+}
+
+// ------------------------------------------------------------------ stats
+void stats_pass(ivec2 c) {
+	float T = imageLoad(t_img, c).r;
+	if (T > pc.t_now) return;
+	ivec2 sz = imageSize(t_img);
+	int cw = (sz.x + CO - 1) / CO;
+	float age = pc.t_now - T;
+	vec4 inf = imageLoad(info_img, c);
+	int fl = int(inf.a * 255.0 + 0.5);
+	bool g = (fl & 1) != 0;
+	uint k = uint((c.y / CO) * cw + (c.x / CO)) * 8u;
+	atomicAdd(stats[5], 1u);
+	atomicMax(stats[1], uint(65535 - c.x));
+	atomicMax(stats[2], uint(65535 - c.y));
+	atomicMax(stats[3], uint(c.x));
+	atomicMax(stats[4], uint(c.y));
+	atomicAdd(coarse[k + C_BURNT], 1u);
+	if (age < (g ? pc.win_grass : pc.win_forest)) atomicAdd(stats[8], 1u);
+	if (age < (g ? 25.0 : 120.0)) {
+		float I = exp(inf.r * LOG_I) - 1.0;
+		atomicAdd(stats[0], 1u);
+		atomicMax(stats[7], uint(I / 10.0));
+		atomicAdd(coarse[k + C_BURNING], 1u);
+		atomicAdd(coarse[k + C_SUM_I], uint(I / 100.0));
+		atomicMax(coarse[k + C_MAX_I], uint(I / 10.0));
+		vec4 f = imageLoad(fuel_img, c);
+		atomicMax(coarse[k + C_BARK], uint(f.b * 255.0 + 0.5));
+		atomicMax(coarse[k + C_FLAME], uint(inf.g * 600.0));
+		int kind = int(lut[code_of(f) * 2 + 1].x + 0.5);
+		if (kind > 0) atomicOr(coarse[k + C_KIND], uint(kind));
+		uint s = uint(c.x * 7919 + c.y * 104729) ^ (uint(pc.step) * 2654435761u);
+		if (rnd(s) < pc.sample_p) {
+			uint i = atomicAdd(stats[6], 1u);
+			if (i < FRONT_CAP) {
+				stats[HEADER + i * 2u] = uint(c.x) | (uint(c.y) << 16);
+				stats[HEADER + i * 2u + 1u] = uint(inf.g * 600.0) | (min(uint(I / 10.0), 65535u) << 16);
+			}
+		}
+	} else if (age < 2400.0) {
+		atomicAdd(coarse[k + C_SMOULDER], 1u);
+	}
+}
+
+// ------------------------------------------------------------------ coarse grid and embers
+void coarse_pass(ivec2 cc) {
+	ivec2 sz = imageSize(t_img);
+	int cw = (sz.x + CO - 1) / CO, ch = (sz.y + CO - 1) / CO;
+	if (cc.x >= cw || cc.y >= ch) return;
+	uint k = uint(cc.y * cw + cc.x) * 8u;
+	uint nb = coarse[k + C_BURNING];
+	float maxI = float(coarse[k + C_MAX_I]) * 10.0;
+	imageStore(coarse_img, cc, vec4(float(nb) / 400.0, log(maxI + 1.0) / LOG_I,
+		float(coarse[k + C_BURNT]) / 400.0, float(coarse[k + C_SMOULDER]) / 400.0));
+	if (nb == 0u) return;
+	uint pi = atomicAdd(stats[10], 1u);
+	if (pi < PLUME_CAP) {
+		stats[HEADER + FRONT_CAP * 2u + pi * 2u] = uint(cc.x) | (uint(cc.y) << 16);
+		stats[HEADER + FRONT_CAP * 2u + pi * 2u + 1u] = coarse[k + C_SUM_I];
+	}
+	if (pc.spot_dt <= 0.0 || maxI < 120.0) return;
+
+	// PHOENIX ember model: bark sets how many embers are available, the fire's
+	// convective strength how many are lofted and how long they stay aloft
+	float bark = float(coarse[k + C_BARK]) / 10.0;
+	float avail = 1.0 / (1.0 + 108.0 * exp(-1.2 * bark));
+	float cs = maxI;
+	float hang = 0.6 * cs / 10000.0;                                  // minutes aloft
+	float launched = clamp(1.032 - exp(-0.000045 * cs), 0.0, 1.0);
+	float viable = launched * exp(-9.0 * hang / 35.0);
+	float area = min(float(nb) / 100.0, 1.0);
+	float base = pc.spot_rate * avail * viable * area * pc.spot_dt / 60.0;
+	uint kinds = coarse[k + C_KIND];
+	uint s = uint(cc.x * 92821 + cc.y * 68917) ^ (uint(pc.step) * 2246822519u);
+	float wang = atan(pc.wtz, pc.wtx);
+	for (int kind = 1; kind <= 2; kind++) {
+		if ((kinds & uint(kind)) == 0u) continue;
+		// stringybark: lots of short-range firebrands; ribbon bark: fewer, carried much further
+		float lam = base * (kind == 1 ? 3.0 : 0.7);
+		float range = kind == 1 ? 0.5 : 2.0;
+		int n = min(int(floor(lam + rnd(s))), 8);
+		for (int j = 0; j < n; j++) {
+			float u = rnd(s);
+			float dist = max(pc.u10 / 3.6 * 60.0 * hang * (0.2 + 1.6 * u * u) * range, 40.0);
+			float g = (rnd(s) + rnd(s) + rnd(s) - 1.5) * 0.25;           // ~ +-8 degrees off the wind
+			vec2 from = (vec2(cc) + vec2(rnd(s), rnd(s))) * float(CO);
+			vec2 to = from + vec2(cos(wang + g), sin(wang + g)) * dist / pc.cell;
+			ivec2 lc = ivec2(floor(to));
+			if (!inside(lc, sz)) continue;
+			vec4 lf = imageLoad(fuel_img, lc);
+			if (!burnable(lf)) continue;
+			if (imageLoad(t_img, lc).r <= pc.t_now) continue;
+			Head hd = head_fire(lc, lf);
+			if (rnd(s) >= hd.ign) continue;
+			imageStore(t_img, lc, vec4(pc.t_now));
+			write_info(lc, 200.0, 0.8, 1, (hd.grass ? 1 : 0) | 2);
+			atomicAdd(stats[9], 1u);
+			atomicMax(stats[1], uint(65535 - lc.x));
+			atomicMax(stats[2], uint(65535 - lc.y));
+			atomicMax(stats[3], uint(lc.x));
+			atomicMax(stats[4], uint(lc.y));
+		}
+	}
+}
+
+// ------------------------------------------------------------------ ignite / reset
+void ignite(ivec2 c) {
+	ivec2 ctr = ivec2(pc.ox + pc.p0, pc.oy + pc.p0);
+	vec2 d = vec2(c - ctr);
+	if (dot(d, d) > float(pc.p0 * pc.p0) + 0.5) return;
+	vec4 f = imageLoad(fuel_img, c);
+	if (!burnable(f) || imageLoad(t_img, c).r <= pc.t_now) return;
+	imageStore(t_img, c, vec4(pc.t_now));
+	write_info(c, 100.0, 0.5, 1, lut[code_of(f) * 2].w > 0.5 ? 1 : 0);
+}
+
+void main() {
+	ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+	if (pc.mode == 2) { coarse_pass(gid); return; }
+	if (gid.x >= pc.w || gid.y >= pc.h) return;
+	ivec2 c = gid + ivec2(pc.ox, pc.oy);
+	if (!inside(c, imageSize(t_img))) return;
+	if (pc.mode == 0) spread(c);
+	else if (pc.mode == 1) stats_pass(c);
+	else if (pc.mode == 3) ignite(c);
+	else if (pc.mode == 4) { imageStore(t_img, c, vec4(NEVER)); imageStore(info_img, c, vec4(0.0)); }
+}
