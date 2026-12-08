@@ -12,6 +12,11 @@ extends Node3D
 ##   --fire=x,z[;x,z]         light fires at these world positions
 ##   --ff=H                   fast-forward the sim H hours before the shot
 ##   --firemap=<png>          also save the arrival-time map of the fire
+##   --sandbox                free play instead of an incident
+##   --incident=High          incident on a generated day of this rating (with --seed)
+##   --autoplay=R             test: insert the crew upwind and cut a ring of radius R m around the fire
+##   --automode=attack        ...or direct-attack a ring hugging the fire edge (edge: work the open edge; burn: back burn)
+##   --camcrew=dist,yaw,pitch aim the camera at the crew before the shot
 
 var data: TerrainData
 var terrain: Terrain
@@ -21,6 +26,12 @@ var hud: Hud
 var weather: Weather
 var fire: FireSim
 var fx: FireFx
+var line_fx: LineFx
+var crew: Crew
+var heli: Helicopter
+var incident: Incident
+var cmd: CommandUi
+var _auto_r := 0.0
 var sun: DirectionalLight3D
 var env: Environment
 var sky_mat: ProceduralSkyMaterial
@@ -62,6 +73,25 @@ func _ready() -> void:
 	hud = Hud.new()
 	add_child(hud)
 	hud.setup(self)
+
+	line_fx = LineFx.new()
+	add_child(line_fx)
+	line_fx.setup(data)
+	crew = Crew.new()
+	add_child(crew)
+	crew.setup(self)
+	heli = Helicopter.new()
+	add_child(heli)
+	heli.setup(self)
+	incident = Incident.new()
+	add_child(incident)
+	incident.setup(self)
+	if not args.has("sandbox"):
+		cmd = CommandUi.new()
+		add_child(cmd)
+		cmd.setup(self)
+		hud.set_sandbox(false)
+		incident.start(str(args.get("incident", "High")), int(args.get("seed", randi() % 100000)))
 
 	if args.has("cam"):
 		var v: PackedFloat64Array = args.cam.split_floats(",")
@@ -151,6 +181,56 @@ func _on_cam_moved() -> void:
 func _process(_dt: float) -> void:
 	if fire:
 		_update_sun(fire.w.hour)
+	if _auto_r > 0.0 and incident.state == "ground" and crew.on_ground() == Crew.SIZE:
+		_auto_ring()
+
+
+func _autoplay_start() -> void:
+	## Test driver: insert upwind of the fire, then cut a ring around it (see _auto_ring).
+	while incident.state != "brief":
+		await get_tree().process_frame
+	var w := fire.w
+	var from := deg_to_rad(w.dir)
+	for k in 16:
+		var a := from + (k / 2) * 0.4 * (1.0 if k % 2 == 0 else -1.0)
+		var p := incident.site + Vector3(sin(a), 0, -cos(a)) * (float(args.autoplay) + 80.0)
+		if incident.set_insertion(p) == "":
+			break
+	incident.dispatch()
+	_auto_r = float(args.autoplay)
+
+
+func _auto_ring() -> void:
+	_auto_r_go()
+	_auto_r = 0.0
+
+
+func _auto_r_go() -> void:
+	var c := Vector2(fire._box.get_center()) * data.cell
+	var r := float(args.autoplay)
+	var kind := str(args.get("automode", "cut"))
+	if kind == "attack":
+		# hug the current fire edge
+		r = Vector2(fire._box.size).length() * 0.5 * data.cell + 20.0
+	var start := Vector2(crew.head.x, crew.head.z)
+	var a0 := (start - c).angle()
+	var pts := PackedVector3Array()
+	for k in 33:
+		var a := a0 + TAU * k / 32.0
+		pts.append(Vector3(c.x + cos(a) * r, 0, c.y + sin(a) * r))
+	print("autoplay: %s ring r=%.0f m around %s, fire %.1f ha" % [kind, r, c, fire.burnt_ha()])
+	if kind == "edge":
+		crew.order("attack", PackedVector3Array([pts[0]]))
+		return
+	if kind == "burn":
+		# a 200 m back burn across the fire's path, r m downwind of it
+		var to := deg_to_rad(fire.w.dir + 180.0)
+		var dv := Vector2(sin(to), -cos(to))
+		var mid := c + dv * r
+		var side := Vector2(-dv.y, dv.x) * 100.0
+		crew.order("burn", PackedVector3Array([Vector3(mid.x - side.x, 0, mid.y - side.y), Vector3(mid.x + side.x, 0, mid.y + side.y)]))
+		return
+	crew.order(kind, pts)
 
 
 func _update_sun(hour: float) -> void:
@@ -210,6 +290,8 @@ func _shoot(path: String) -> void:
 		await get_tree().process_frame
 		guard += 1
 	print("trees: ", trees.trees_total, " in ", trees.tiles.size(), " tiles")
+	if args.has("autoplay"):
+		await _autoplay_start()
 	if args.has("ff"):
 		var t0 := Time.get_ticks_msec()
 		fire.turbo_to = fire.t_now + float(args.ff) * 3600.0
@@ -234,6 +316,13 @@ func _shoot(path: String) -> void:
 		_on_cam_moved()
 		for i in 30:
 			await get_tree().process_frame
+	if args.has("camcrew") and crew.head != Vector3.INF:
+		var v: PackedFloat64Array = str(args.camcrew).split_floats(",")
+		var hp: Vector3 = crew.members[2].pos
+		rig.look_at_point(hp + Vector3(0, 1.5, 0), v[0], deg_to_rad(v[1]), deg_to_rad(v[2]))
+		_on_cam_moved()
+		for i in 30:
+			await get_tree().process_frame
 	if args.has("firemap"):
 		await fire.debug_png(args.firemap)
 	if args.has("wait"):
@@ -243,6 +332,7 @@ func _shoot(path: String) -> void:
 	for i in 240:
 		await get_tree().process_frame
 	print("fps: ", Engine.get_frames_per_second())
+	if incident: print("incident: ", incident.state, " | ", incident.outcome, " | open edge ", incident.open_m, " m | crew line ", crew.line_m, " m | ", crew.task_text)
 	if fire.first_ignition >= 0.0:
 		_print_fire()
 		fx.debug_print()

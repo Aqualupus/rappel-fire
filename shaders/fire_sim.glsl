@@ -8,9 +8,15 @@
 //   slope:  ROS x exp(0.069 * slope deg) along each spread direction
 //   shape:  elliptical spread with length:breadth from wind speed
 //   embers: PHOENIX ember production / launch / viability on a 200 m grid
+//   build-up: a new fire (ignition, spot, back burn) starts at 20 % of its
+//           steady rate and builds up over ~15 min (forest) / ~5 min (grass)
+//   control lines: a line cell only lets fire in from a neighbour burning
+//           hotter than the line's holding intensity; crews put out edges
+//           burning below their limit (flag 8 = out)
 // Arrival time is relaxed over a 16-neighbour stencil (8 + knight moves).
 //
-// modes: 0 spread, 1 stats, 2 coarse grid + embers, 3 ignite disc, 4 reset
+// modes: 0 spread, 1 stats, 2 coarse grid + embers, 3 ignite disc, 4 reset,
+//        5 paint control line, 6 put out disc, 7 crew safety query, 8 area status
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
@@ -22,6 +28,10 @@ layout(set = 0, binding = 4, std430) restrict readonly buffer Lut { vec4 lut[]; 
 layout(set = 0, binding = 5, std430) restrict buffer Coarse { uint coarse[]; };     // 8 per 200 m cell
 layout(set = 0, binding = 6, std430) restrict buffer Stats { uint stats[]; };
 layout(set = 0, binding = 7, rgba16f) uniform restrict writeonly image2D coarse_img;
+layout(set = 0, binding = 8, r8) uniform restrict image2D line_img;       // control line: holding intensity / 5000 kW/m
+layout(set = 0, binding = 9, r32f) uniform restrict image2D origin_img;   // when the fire run reaching this cell was lit
+layout(set = 0, binding = 10, std430) restrict readonly buffer Query { vec4 qpos[]; };  // crew cells (x, y, 0, 0)
+layout(set = 0, binding = 11, std430) restrict writeonly buffer Area { uint area[]; };   // mode 8 output, 1 per cell
 
 layout(push_constant, std430) uniform PC {
 	int mode; int ox; int oy; int w; int h; int p0; int step; int flags;
@@ -35,6 +45,10 @@ const int CO = 20;
 const uint FRONT_CAP = 16384u;
 const uint PLUME_CAP = 4096u;
 const uint HEADER = 16u;
+const uint QUERY_AT = HEADER + FRONT_CAP * 2u + PLUME_CAP * 2u;   // 4 uints per crew member
+const uint QUERY_CAP = 16u;
+const float LINE_I = 5000.0;
+const int OUT = 8;
 const float NEVER = 1e9;
 const float LOG_I = 11.5129; // ln(100001)
 
@@ -56,6 +70,9 @@ float rnd(inout uint s) { s = pcg(s); return float(s) / 4294967295.0; }
 
 bool inside(ivec2 c, ivec2 sz) { return c.x >= 0 && c.y >= 0 && c.x < sz.x && c.y < sz.y; }
 bool burnable(vec4 f) { return f.a > 0.5 / 255.0 && f.r > 0.5 / 255.0; }
+float line_at(ivec2 c) { return imageLoad(line_img, c).r * LINE_I; }
+int flags_at(ivec2 c) { return int(imageLoad(info_img, c).a * 255.0 + 0.5); }
+float accel(float age, bool grass) { return 1.0 - 0.8 * exp(-max(age, 0.0) / (grass ? 300.0 : 900.0)); }
 int code_of(vec4 f) { return int(f.a * 255.0 + 0.5); }
 
 struct Head {
@@ -145,7 +162,7 @@ void spread(ivec2 c) {
 	for (int y = -1; y <= 1; y++)
 		for (int x = -1; x <= 1; x++) {
 			ivec2 q = c + ivec2(x, y);
-			nb[(y + 1) * 3 + x + 1] = inside(q, sz) && burnable(imageLoad(fuel_img, q));
+			nb[(y + 1) * 3 + x + 1] = inside(q, sz) && burnable(imageLoad(fuel_img, q)) && line_at(q) <= 0.0;
 		}
 
 	Head hd = head_fire(c, f);
@@ -155,7 +172,8 @@ void spread(ivec2 c) {
 	}
 	float e = sqrt(max(1.0 - 1.0 / (hd.lb * hd.lb), 0.0));
 	vec2 wt = vec2(pc.wtx, pc.wtz);
-	float best = NEVER, best_r = 0.0;
+	float hold = line_at(c);
+	float best = NEVER, best_r = 0.0, best_o = 0.0;
 	for (int k = 0; k < 16; k++) {
 		ivec2 o = OFS[k];
 		ivec2 n = c - o;
@@ -171,15 +189,20 @@ void spread(ivec2 c) {
 			if (!nb[(a.y + 1) * 3 + a.x + 1] && !nb[(b.y + 1) * 3 + b.x + 1]) continue;
 		}
 		// a burnt-out cell stops feeding its neighbours after a while (grass quickly, forest logs smoulder)
-		int fl = int(imageLoad(info_img, n).a * 255.0 + 0.5);
+		vec4 ninf = imageLoad(info_img, n);
+		int fl = int(ninf.a * 255.0 + 0.5);
+		if ((fl & OUT) != 0) continue;
 		if (pc.t_now - Tn > ((fl & 1) != 0 ? pc.win_grass : pc.win_forest)) continue;
+		// a control line holds unless the fire next to it burns hotter than it can stop
+		if (hold > 0.0 && exp(ninf.r * LOG_I) - 1.0 < hold) continue;
+		float org = imageLoad(origin_img, n).r;
 		float len = length(vec2(o));
 		float d = len * pc.cell;
 		vec2 dir = vec2(o) / len;
 		// each stencil direction stands for its ~26 degree sector: take the best rate in it,
 		// otherwise a narrow wind-driven ellipse falls between directions and the head stalls
 		float ang = max(acos(clamp(dot(dir, wt), -1.0, 1.0)) - 0.232, 0.0);
-		float r = hd.ros * (1.0 - e) / (1.0 - e * cos(ang));
+		float r = hd.ros * (1.0 - e) / (1.0 - e * cos(ang)) * accel(Tn - org, hd.grass);
 		// slope over ~30 m (one cell beyond each end) so 10 m gully noise doesn't dominate
 		ivec2 mxs = sz - 1;
 		float s = degrees(atan((imageLoad(h_img, clamp(c + o, ivec2(0), mxs)).r
@@ -187,9 +210,10 @@ void spread(ivec2 c) {
 		if ((pc.flags & 1) == 0) r *= exp(0.069 * clamp(s, -20.0, 30.0));   // flag 1: flat ground (testing)
 		float rms = r / 3.6;
 		float cand = Tn + d / max(rms, 1e-6);
-		if (cand < best) { best = cand; best_r = rms; }
+		if (cand < best) { best = cand; best_r = rms; best_o = org; }
 	}
 	imageStore(t_img, c, vec4(best));
+	if (best < NEVER) imageStore(origin_img, c, vec4(best_o));
 	if (best <= pc.t_now) {
 		float I = 18600.0 * hd.wtot * 0.1 * best_r;      // Byram, kW/m
 		float rk = best_r * 3.6;
@@ -221,6 +245,7 @@ void stats_pass(ivec2 c) {
 	atomicMax(stats[3], uint(c.x));
 	atomicMax(stats[4], uint(c.y));
 	atomicAdd(coarse[k + C_BURNT], 1u);
+	if ((fl & OUT) != 0) return;
 	if (age < (g ? pc.win_grass : pc.win_forest)) atomicAdd(stats[8], 1u);
 	if (age < (g ? 25.0 : 120.0)) {
 		float I = exp(inf.r * LOG_I) - 1.0;
@@ -297,7 +322,9 @@ void coarse_pass(ivec2 cc) {
 			if (imageLoad(t_img, lc).r <= pc.t_now) continue;
 			Head hd = head_fire(lc, lf);
 			if (rnd(s) >= hd.ign) continue;
+			if (line_at(lc) > 0.0 && rnd(s) < 0.7) continue;   // bare mineral earth rarely catches
 			imageStore(t_img, lc, vec4(pc.t_now));
+			imageStore(origin_img, lc, vec4(pc.t_now));
 			write_info(lc, 200.0, 0.8, 1, (hd.grass ? 1 : 0) | 2);
 			atomicAdd(stats[9], 1u);
 			atomicMax(stats[1], uint(65535 - lc.x));
@@ -314,19 +341,101 @@ void ignite(ivec2 c) {
 	vec2 d = vec2(c - ctr);
 	if (dot(d, d) > float(pc.p0 * pc.p0) + 0.5) return;
 	vec4 f = imageLoad(fuel_img, c);
-	if (!burnable(f) || imageLoad(t_img, c).r <= pc.t_now) return;
+	if (!burnable(f) || imageLoad(t_img, c).r <= pc.t_now || line_at(c) > 0.0) return;
 	imageStore(t_img, c, vec4(pc.t_now));
+	imageStore(origin_img, c, vec4(pc.t_now));
 	write_info(c, 100.0, 0.5, 1, lut[code_of(f) * 2].w > 0.5 ? 1 : 0);
+}
+
+// mode 5: control line along segment a-b (cells), floats: t_now=ax spot_dt=ay u10=bx wtx=by wtz=half width, temp=holding kW/m
+void paint_line(ivec2 c) {
+	vec2 a = vec2(pc.t_now, pc.spot_dt), b = vec2(pc.u10, pc.wtx);
+	vec2 p = vec2(c) + 0.5;
+	vec2 ab = b - a;
+	float k = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+	if (length(p - (a + ab * k)) > pc.wtz) return;
+	float v = clamp(pc.temp / LINE_I, 0.0, 1.0);
+	if (v > imageLoad(line_img, c).r) imageStore(line_img, c, vec4(v));
+}
+
+// mode 6: crews put out burning edges inside a disc; flames only up to an intensity (temp = kW/m)
+void put_out(ivec2 c) {
+	ivec2 ctr = ivec2(pc.ox + pc.p0, pc.oy + pc.p0);
+	vec2 d = vec2(c - ctr);
+	if (dot(d, d) > float(pc.p0 * pc.p0) + 0.5) return;
+	float T = imageLoad(t_img, c).r;
+	if (T > pc.t_now) return;
+	vec4 inf = imageLoad(info_img, c);
+	int fl = int(inf.a * 255.0 + 0.5);
+	if ((fl & OUT) != 0) return;
+	// the intensity limit only matters while the cell is flaming; behind the front it's mop-up
+	bool flaming = pc.t_now - T < ((fl & 1) != 0 ? 25.0 : 120.0);
+	if (flaming && exp(inf.r * LOG_I) - 1.0 > pc.temp) return;
+	imageStore(info_img, c, vec4(inf.rgb, float(fl | OUT) / 255.0));
+}
+
+// mode 7: for each crew member, the nearest flaming cell within 8 cells and the hottest within 1 cell
+void crew_query(uint i) {
+	if (i >= QUERY_CAP) return;
+	ivec2 sz = imageSize(t_img);
+	ivec2 m = ivec2(qpos[i].xy);
+	uint near = 999u, hot = 0u, own = 0u;
+	if (qpos[i].z > 0.5 && inside(m, sz)) {
+		float Tm = imageLoad(t_img, m).r;
+		if (Tm <= pc.t_now) own |= 1u;
+		for (int y = -8; y <= 8; y++)
+			for (int x = -8; x <= 8; x++) {
+				ivec2 q = m + ivec2(x, y);
+				if (!inside(q, sz)) continue;
+				float T = imageLoad(t_img, q).r;
+				if (T > pc.t_now) continue;
+				vec4 inf = imageLoad(info_img, q);
+				int fl = int(inf.a * 255.0 + 0.5);
+				if ((fl & OUT) != 0 || pc.t_now - T > ((fl & 1) != 0 ? 25.0 : 120.0)) continue;
+				uint d = uint(length(vec2(x, y)) * 10.0);
+				near = min(near, d);
+				if (abs(x) <= 1 && abs(y) <= 1) {
+					hot = max(hot, uint((exp(inf.r * LOG_I) - 1.0) / 10.0));
+					if (x == 0 && y == 0) own |= 2u;
+				}
+			}
+	}
+	stats[QUERY_AT + i * 4u] = near;
+	stats[QUERY_AT + i * 4u + 1u] = hot;
+	stats[QUERY_AT + i * 4u + 2u] = own;
+}
+
+// mode 8: what each cell of the region means for containment
+//   0 open fuel, 1 break (no fuel / control line / out / burnt out), 2 burning or able to re-light
+void area_status(ivec2 c, ivec2 g) {
+	uint v = 1u;
+	vec4 f = imageLoad(fuel_img, c);
+	float T = imageLoad(t_img, c).r;
+	if (T <= pc.t_now) {
+		int fl = flags_at(c);
+		if ((fl & OUT) == 0 && pc.t_now - T < ((fl & 1) != 0 ? pc.win_grass : pc.win_forest)) v = 2u;
+	} else if (burnable(f) && line_at(c) <= 0.0) {
+		v = 0u;
+	}
+	area[g.y * pc.w + g.x] = v;
 }
 
 void main() {
 	ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
 	if (pc.mode == 2) { coarse_pass(gid); return; }
+	if (pc.mode == 7) { if (gl_GlobalInvocationID.y == 0u) crew_query(gl_GlobalInvocationID.x); return; }
 	if (gid.x >= pc.w || gid.y >= pc.h) return;
 	ivec2 c = gid + ivec2(pc.ox, pc.oy);
 	if (!inside(c, imageSize(t_img))) return;
 	if (pc.mode == 0) spread(c);
 	else if (pc.mode == 1) stats_pass(c);
 	else if (pc.mode == 3) ignite(c);
-	else if (pc.mode == 4) { imageStore(t_img, c, vec4(NEVER)); imageStore(info_img, c, vec4(0.0)); }
+	else if (pc.mode == 4) {
+		imageStore(t_img, c, vec4(NEVER)); imageStore(info_img, c, vec4(0.0));
+		imageStore(origin_img, c, vec4(0.0));
+		if (pc.p0 == 1) imageStore(line_img, c, vec4(0.0));
+	}
+	else if (pc.mode == 5) paint_line(c);
+	else if (pc.mode == 6) put_out(c);
+	else if (pc.mode == 8) area_status(c, gid);
 }

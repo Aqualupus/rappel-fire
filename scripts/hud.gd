@@ -24,6 +24,10 @@ var _painting := false
 var _last_lit := Vector3.INF
 var _hover_cell := Vector2i(-1, -1)
 var _day_max := {}
+var sandbox_rows: Array[Control] = []
+var _help: Label
+const HELP_COMMON := "WASD pan · right-drag / Q E rotate · wheel zoom · R F tilt · middle-drag grab · Shift fast\nSpace pause · , . slower/faster · "
+const CREDITS := "Elevation, vegetation, fire history, roads © State of Victoria (DEECA, DTP), CC BY 4.0"
 
 
 func setup(m: Node) -> void:
@@ -83,12 +87,11 @@ func setup(m: Node) -> void:
 	help.anchor_bottom = 1.0
 	help.offset_top = -66
 	help.offset_left = 14
-	help.text = ("WASD pan · right-drag / Q E rotate · wheel zoom · R F tilt · middle-drag grab · Shift fast\n"
-		+ "Space pause · , . slower/faster · I light fire (click or drag) · 6 fire spread · 7 intensity\n"
-		+ "Elevation, vegetation, fire history, roads © State of Victoria (DEECA, DTP), CC BY 4.0")
+	_help = help
 	_style(help, 13)
 	root.add_child(help)
 	refresh_overlay()
+	set_sandbox(true)
 
 
 func _build_fire_panel(root: Control) -> void:
@@ -150,6 +153,8 @@ func _build_fire_panel(root: Control) -> void:
 	row.add_child(rst)
 	var row2 := HBoxContainer.new()
 	v.add_child(row2)
+	sandbox_rows.append(row)
+	sandbox_rows.append(row2)
 	day_pick = OptionButton.new()
 	day_pick.focus_mode = Control.FOCUS_NONE
 	var picks := []
@@ -182,6 +187,16 @@ weather-station winds in the mountains. On: wind = max(mean, gust / 1.5)."
 	fire_lbl.add_theme_color_override("font_color", Color(1.0, 0.8, 0.6))
 	v.add_child(fire_lbl)
 	_set_speed(main.fire.speed_i)
+
+
+func set_sandbox(on: bool) -> void:
+	## Free play: light fires, put them out, load any weather day. Hidden during incidents.
+	for r in sandbox_rows:
+		r.visible = on
+	if not on:
+		ignite_btn.button_pressed = false
+	_help.text = (HELP_COMMON + ("I light fire (click or drag) · " if on else "V move · L cut line · B back burn · K direct attack · H hold · Tab find crew · ")
+		+ "6 fire spread · 7 intensity\n" + CREDITS)
 
 
 func _set_speed(i: int) -> void:

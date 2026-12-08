@@ -7,11 +7,17 @@ extends Node
 ## flame and smoke effects, and to keep the dispatch box around the fire.
 
 signal stats_updated
+signal area_ready(rect: Rect2i, cells: PackedByteArray)
 
 const CO := 20
 const FRONT_CAP := 16384
 const PLUME_CAP := 4096
 const HEADER := 16
+const QUERY_CAP := 16
+const QUERY_AT := HEADER + FRONT_CAP * 2 + PLUME_CAP * 2
+const STATS_N := QUERY_AT + QUERY_CAP * 4
+const AREA_MAX := 640            # cells a side for a containment check
+const LINE_I := 5000.0
 const SPEEDS := [0.0, 1.0, 5.0, 30.0, 120.0]
 const SPOT_RATE := 0.5          # ember attempts / min from a fully burning 200 m cell
 const WIN_FOREST := 7200.0      # s a burnt forest cell can still re-light neighbours (logs, stumps)
@@ -33,6 +39,10 @@ var _coarse_img: RID
 var _lut: RID
 var _coarse: RID
 var _stats: RID
+var _line: RID
+var _origin: RID
+var _query: RID
+var _area: RID
 var tex_t := Texture2DRD.new()
 var tex_info := Texture2DRD.new()
 var tex_coarse := Texture2DRD.new()
@@ -50,7 +60,12 @@ var w: Dictionary = {}         # current weather
 var active := false            # anything burning or able to re-light
 var _box := Rect2i()           # cells holding fire so far
 var _pending: Array = []       # [cell, radius] ignitions waiting for the render thread
+var _ops: Array = []           # [mode, rect, p0, floats] line / put-out jobs for the render thread
+var _query_pos := PackedFloat32Array()
+var _area_req := Rect2i()
+var _area_busy := false
 var _reset := false
+var _reset_lines := false
 var _since_read := 0.0
 var _spot_acc := 0.0
 var _reading := false
@@ -69,6 +84,7 @@ var plumes := PackedInt32Array()  # pairs: cx | cy<<16, sum(I)/100
 var read_time := 0.0              # sim time the arrays belong to
 var first_ignition := -1.0
 var debug_flags := 0              # 1 = ignore slope
+var crew_q: Array = []            # per queried crew member: {near (m), hot (kW/m), burnt, burning}
 
 
 func setup(d: TerrainData, wx: Weather) -> void:
@@ -110,7 +126,7 @@ func _exit_tree() -> void:
 		return
 	for t in [tex_t, tex_info, tex_coarse]:
 		t.texture_rd_rid = RID()
-	for r in [_uset, _pipeline, _shader, _t, _info, _fuel, _h, _coarse_img, _lut, _coarse, _stats]:
+	for r in [_uset, _pipeline, _shader, _t, _info, _fuel, _h, _coarse_img, _lut, _coarse, _stats, _line, _origin, _query, _area]:
 		if r.is_valid():
 			rd.free_rid(r)
 
@@ -133,6 +149,12 @@ func _init_gpu() -> void:
 	var cz := PackedByteArray()
 	cz.resize(CW * CH * 8)
 	_coarse_img = _tex(CW, CH, RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT, usage, cz)
+	var z1 := PackedByteArray()
+	z1.resize(W * H)
+	_line = _tex(W, H, RenderingDevice.DATA_FORMAT_R8_UNORM, usage, z1)
+	_origin = _tex(W, H, RenderingDevice.DATA_FORMAT_R32_SFLOAT, usage, zero)
+	_query = rd.storage_buffer_create(QUERY_CAP * 16)
+	_area = rd.storage_buffer_create(AREA_MAX * AREA_MAX * 4)
 
 	var lut := PackedFloat32Array()
 	lut.resize(256 * 8)
@@ -142,16 +164,16 @@ func _init_gpu() -> void:
 			lut[code * 8 + i] = r[i]
 	_lut = rd.storage_buffer_create(lut.size() * 4, lut.to_byte_array())
 	_coarse = rd.storage_buffer_create(CW * CH * 8 * 4)
-	_stats = rd.storage_buffer_create((HEADER + FRONT_CAP * 2 + PLUME_CAP * 2) * 4)
+	_stats = rd.storage_buffer_create(STATS_N * 4)
 
 	var us: Array[RDUniform] = []
-	for pair in [[0, _t], [1, _info], [2, _fuel], [3, _h], [7, _coarse_img]]:
+	for pair in [[0, _t], [1, _info], [2, _fuel], [3, _h], [7, _coarse_img], [8, _line], [9, _origin]]:
 		var u := RDUniform.new()
 		u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
 		u.binding = pair[0]
 		u.add_id(pair[1])
 		us.append(u)
-	for pair in [[4, _lut], [5, _coarse], [6, _stats]]:
+	for pair in [[4, _lut], [5, _coarse], [6, _stats], [10, _query], [11, _area]]:
 		var u := RDUniform.new()
 		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 		u.binding = pair[0]
@@ -189,9 +211,71 @@ func ignite_at(p: Vector3, radius_cells := 2) -> void:
 	active = true
 
 
-func reset_fire() -> void:
+func paint_line(a: Vector3, b: Vector3, hold_kw: float, half_width_m := 7.5) -> void:
+	## Control line from a to b: fire can only cross where it burns hotter than hold_kw.
+	var ca := Vector2(a.x, a.z) / data.cell
+	var cb := Vector2(b.x, b.z) / data.cell
+	var hw := half_width_m / data.cell
+	var r := Rect2i(Vector2i(floori(minf(ca.x, cb.x) - hw - 1), floori(minf(ca.y, cb.y) - hw - 1)), Vector2i.ZERO)
+	r.end = Vector2i(ceili(maxf(ca.x, cb.x) + hw + 1), ceili(maxf(ca.y, cb.y) + hw + 1))
+	r = r.intersection(Rect2i(0, 0, W, H))
+	if r.size.x <= 0 or r.size.y <= 0:
+		return
+	var fl := PackedFloat32Array([ca.x, ca.y, cb.x, cb.y, hw, hold_kw])
+	fl.resize(16)
+	_ops.append([5, r, 0, fl])
+
+
+func put_out(p: Vector3, radius_cells: int, limit_kw: float) -> void:
+	## Crew knocks down burning edges within the disc that burn below limit_kw.
+	var c := data.cell_of(p)
+	if not data.in_map(c):
+		return
+	var fl := PackedFloat32Array([t_now, 0, 0, 0, 0, limit_kw])
+	fl.resize(16)
+	_ops.append([6, Rect2i(c - Vector2i(radius_cells, radius_cells), Vector2i.ONE * (radius_cells * 2 + 1)), radius_cells, fl])
+
+
+func set_query(points: Array) -> void:
+	## Crew member positions to check for nearby fire (results in crew_q after a readback).
+	_query_pos = PackedFloat32Array()
+	_query_pos.resize(QUERY_CAP * 4)
+	for i in mini(points.size(), QUERY_CAP):
+		var p: Vector3 = points[i]
+		if p == Vector3.INF:
+			continue
+		_query_pos[i * 4] = floorf(p.x / data.cell)
+		_query_pos[i * 4 + 1] = floorf(p.z / data.cell)
+		_query_pos[i * 4 + 2] = 1.0
+
+
+func request_area(r: Rect2i) -> bool:
+	## Snapshot of containment status (see shader mode 8) for a region; answers with area_ready.
+	if _area_busy:
+		return false
+	r = r.intersection(Rect2i(0, 0, W, H))
+	r.size = r.size.min(Vector2i(AREA_MAX, AREA_MAX))
+	if r.size.x <= 0 or r.size.y <= 0:
+		return false
+	_area_req = r
+	_area_busy = true
+	return true
+
+
+func is_fire_cell(c: Vector2i) -> bool:
+	## Burnable fuel in the cell (CPU copy of the fuel grid).
+	if not data.in_map(c):
+		return false
+	var i := (c.y * W + c.x) * 4
+	return fuel_bytes[i + 3] != 0 and fuel_bytes[i] > 0
+
+
+func reset_fire(clear_lines := true) -> void:
 	_reset = true
+	_reset_lines = clear_lines
 	_pending.clear()
+	_ops.clear()
+	crew_q = []
 	_box = Rect2i()
 	active = false
 	first_ignition = -1.0
@@ -230,12 +314,19 @@ func _process(delta: float) -> void:
 
 	_since_read += delta
 	var want_read := active and not _reading and (_since_read >= READ_EVERY or turbo_to > t_now)
-	if not (active or _reset or not _pending.is_empty()):
+	if not (active or _reset or not _pending.is_empty() or not _ops.is_empty() or _area_busy):
 		return
-	var region := _region()
+	var region := _region() if active or not _pending.is_empty() else Rect2i()
 	var ign := _pending.duplicate()
 	_pending.clear()
+	var ops := _ops.duplicate()
+	_ops.clear()
+	var area := Rect2i()
+	if _area_busy and _area_req.size.x > 0:
+		area = _area_req
+		_area_req = Rect2i()
 	var do_reset := _reset
+	var do_lines := _reset_lines
 	_reset = false
 	var spot_dt := 0.0
 	if want_read:
@@ -244,7 +335,8 @@ func _process(delta: float) -> void:
 		spot_dt = t_now - _read_t
 		_read_t = t_now
 	var p := 1.0 if burning <= 0 else clampf(_front_target / float(burning), 0.0, 1.0)
-	RenderingServer.call_on_render_thread(_gpu.bind(jobs, region, ign, do_reset, want_read, spot_dt, p))
+	var qp := _query_pos.duplicate() if want_read else PackedFloat32Array()
+	RenderingServer.call_on_render_thread(_gpu.bind(jobs, region, ign, do_reset, want_read, spot_dt, p, ops, area, do_lines, qp))
 
 
 func _region() -> Rect2i:
@@ -270,14 +362,17 @@ func _push(cl: int, mode: int, r: Rect2i, p0: int, fl: PackedFloat32Array) -> vo
 	rd.compute_list_set_push_constant(cl, bytes, bytes.size())
 
 
-func _gpu(jobs: Array, region: Rect2i, ign: Array, do_reset: bool, read: bool, spot_dt: float, sample_p: float) -> void:
+func _gpu(jobs: Array, region: Rect2i, ign: Array, do_reset: bool, read: bool, spot_dt: float, sample_p: float,
+		ops: Array, area: Rect2i, do_lines: bool, qp: PackedFloat32Array) -> void:
 	var full := Rect2i(0, 0, W, H)
+	if read and qp.size() > 0:
+		rd.buffer_update(_query, 0, qp.size() * 4, qp.to_byte_array())
 	var cl := rd.compute_list_begin()
 	rd.compute_list_bind_compute_pipeline(cl, _pipeline)
 	rd.compute_list_bind_uniform_set(cl, _uset, 0)
 	var first: PackedFloat32Array = jobs[0]
 	if do_reset:
-		_push(cl, 4, full, 0, first)
+		_push(cl, 4, full, 1 if do_lines else 0, first)
 		rd.compute_list_dispatch(cl, ceili(W / 16.0), ceili(H / 16.0), 1)
 		rd.compute_list_add_barrier(cl)
 	for it in ign:
@@ -286,6 +381,19 @@ func _gpu(jobs: Array, region: Rect2i, ign: Array, do_reset: bool, read: bool, s
 		var box := Rect2i(c - Vector2i(rad, rad), Vector2i(rad * 2 + 1, rad * 2 + 1))
 		_push(cl, 3, box, rad, first)
 		rd.compute_list_dispatch(cl, 1, 1, 1)
+		rd.compute_list_add_barrier(cl)
+	for op in ops:
+		var r: Rect2i = op[1]
+		var fl: PackedFloat32Array = op[3]
+		if op[0] == 6:
+			fl = fl.duplicate()
+			fl[0] = first[0]
+		_push(cl, op[0], r, op[2], fl)
+		rd.compute_list_dispatch(cl, ceili(r.size.x / 16.0), ceili(r.size.y / 16.0), 1)
+		rd.compute_list_add_barrier(cl)
+	if area.size.x > 0:
+		_push(cl, 8, area, 0, jobs[jobs.size() - 1])
+		rd.compute_list_dispatch(cl, ceili(area.size.x / 16.0), ceili(area.size.y / 16.0), 1)
 		rd.compute_list_add_barrier(cl)
 	if region.size.x > 0 and region.size.y > 0:
 		var gx := ceili(region.size.x / 16.0)
@@ -312,10 +420,29 @@ func _gpu(jobs: Array, region: Rect2i, ign: Array, do_reset: bool, read: bool, s
 			rd.compute_list_add_barrier(cl)
 			_push(cl, 2, full, 0, last)
 			rd.compute_list_dispatch(cl, ceili(CW / 16.0), ceili(CH / 16.0), 1)
+			rd.compute_list_add_barrier(cl)
+			_push(cl, 7, full, 0, last)
+			rd.compute_list_dispatch(cl, 1, 1, 1)
 	rd.compute_list_end()
 	if read:
 		var sim_t: float = jobs[jobs.size() - 1][0]
-		rd.buffer_get_data_async(_stats, _on_stats.bind(sim_t), 0, (HEADER + FRONT_CAP * 2 + PLUME_CAP * 2) * 4)
+		rd.buffer_get_data_async(_stats, _on_stats.bind(sim_t), 0, STATS_N * 4)
+	if area.size.x > 0:
+		rd.buffer_get_data_async(_area, _on_area.bind(area), 0, area.size.x * area.size.y * 4)
+
+
+func _on_area(bytes: PackedByteArray, r: Rect2i) -> void:
+	_apply_area.call_deferred(bytes, r)
+
+
+func _apply_area(bytes: PackedByteArray, r: Rect2i) -> void:
+	_area_busy = false
+	var u := bytes.to_int32_array()
+	var cells := PackedByteArray()
+	cells.resize(u.size())
+	for i in u.size():
+		cells[i] = u[i]
+	area_ready.emit(r, cells)
 
 
 func _on_stats(bytes: PackedByteArray, sim_t: float) -> void:
@@ -340,6 +467,11 @@ func _apply_stats(u: PackedInt32Array, sim_t: float) -> void:
 	var np := mini(u[10], PLUME_CAP)
 	plumes = u.slice(HEADER + FRONT_CAP * 2, HEADER + FRONT_CAP * 2 + np * 2)
 	read_time = sim_t
+	crew_q = []
+	for i in QUERY_CAP:
+		var near := u[QUERY_AT + i * 4]
+		crew_q.append({"near": near if near < 999 else 1e9, "hot": u[QUERY_AT + i * 4 + 1] * 10.0,
+			"burnt": (u[QUERY_AT + i * 4 + 2] & 1) != 0, "burning": (u[QUERY_AT + i * 4 + 2] & 2) != 0})
 	# out when nothing can re-light (and no ignition is queued)
 	if u[8] == 0 and _pending.is_empty():
 		active = false

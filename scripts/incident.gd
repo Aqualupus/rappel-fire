@@ -1,0 +1,418 @@
+class_name Incident
+extends Node
+## One remote-area first-attack incident:
+##   a lightning strike starts a fire in steep forest well away from roads;
+##   it is spotted from a fire tower ~40 minutes later (brief: game paused);
+##   the player picks an insertion point and dispatches the rappel crew;
+##   the crew cuts line, back burns and attacks until the fire is contained.
+##
+## Contained = no burning edge can reach open fuel outside the lines (a flood
+## fill from the edge of the area around the fire), held for 30 minutes.
+## Lost = a crew member caught by fire, the fire grows past first-attack size,
+## or it is still not contained at 22:00.
+
+signal changed
+
+const PRERUN := 2400.0          # s the fire burns before it is reported
+const HOLD := 1800.0            # s a containment has to hold
+const ESCAPE_HA := {"Moderate": 60.0, "High": 40.0, "Extreme": 25.0, "Catastrophic": 25.0}
+const END_HOUR := 22.0
+const CHECK_EVERY := 60.0       # sim s between containment checks
+const MARGIN := 40              # cells around the fire box to look for open fuel
+
+var main: Node
+var data: TerrainData
+var fire: FireSim
+var crew: Crew
+var heli: Helicopter
+var fx: LineFx
+var state := "none"             # none, prerun, brief, inbound, ground, won, lost
+var rating := "High"
+var seed_ := 1
+var site := Vector3.INF
+var insert_at := Vector3.INF
+var contained_since := -1.0
+var contained := false
+var open_m := 0.0               # metres of fire edge still open
+var open_pts := PackedVector3Array()   # centres of burning cells with an open edge
+var outcome := ""
+var report: Array = []          # lines of the after-action summary
+var messages: Array = []           # [sim t, text, level]
+var _next_check := 0.0
+var _road_far := PackedByteArray()   # 100 m blocks: 1 = far from roads
+var _dispatched_t := 0.0
+var _down_t := -1.0
+var _site_name := ""
+
+
+func setup(m: Node) -> void:
+	main = m
+	data = m.data
+	fire = m.fire
+	crew = m.crew
+	heli = m.heli
+	fx = m.line_fx
+	crew.message.connect(_on_message)
+	crew.injured.connect(_on_injured)
+	heli.message.connect(_on_message)
+	heli.crew_down.connect(func(): _down_t = fire.t_now; state = "ground"; changed.emit())
+	fire.area_ready.connect(_on_area)
+	fire.stats_updated.connect(_on_stats)
+	_road_blocks()
+
+
+func start(r: String, s: int) -> void:
+	rating = r
+	seed_ = s
+	main.weather.generate(r, s)
+	fire.reset_fire(true)
+	fire.set_time(0.0)
+	crew.reset()
+	heli.reset()
+	fx.clear_prefix("inc")
+	messages.clear()
+	report.clear()
+	contained = false
+	contained_since = -1.0
+	open_m = 0.0
+	outcome = ""
+	insert_at = Vector3.INF
+	_down_t = -1.0
+	site = _pick_site(s)
+	_site_name = _place_name(site)
+	fire.ignite_at(site, 0)
+	fire.speed_i = 0
+	if main.hud:
+		main.hud._set_speed(0)
+	fire.turbo_to = fire.t_now + PRERUN
+	state = "prerun"
+	_next_check = PRERUN + CHECK_EVERY
+	main.rig.look_at_point(site, 3500.0, main.rig.yaw, deg_to_rad(-55.0))
+	changed.emit()
+
+
+func _process(_delta: float) -> void:
+	match state:
+		"prerun":
+			if fire.t_now >= fire.turbo_to:
+				state = "brief"
+				fire.speed_i = 0
+				main.hud._set_speed(0)
+				var w: Dictionary = fire.w
+				_say("Fire tower reports a smoke %s. Lightning strike, about %.1f ha, running %s." % [
+					_site_name, maxf(fire.burnt_ha(), 0.1), _run_dir()], 1)
+				_say("Your task: insert %s by rappel and contain the fire. Pick an insertion point on the map." % crew.callsign, 0)
+				fx.marker("inc_site", site, "🔥 Lightning fire", Color(1.0, 0.55, 0.2), 26)
+				changed.emit()
+		"inbound", "ground":
+			if fire.t_now >= _next_check:
+				_next_check = fire.t_now + CHECK_EVERY
+				_check()
+			if main.weather.at(fire.t_now).hour >= END_HOUR and state != "won" and state != "lost":
+				_end(false, "Not contained by %s. The fire goes to an extended-attack team overnight." % Weather.clock(END_HOUR))
+
+
+func set_insertion(p: Vector3) -> String:
+	## Returns a problem description, or "" if the point is usable.
+	if state != "brief":
+		return "Not now."
+	var c := data.cell_of(p)
+	if not data.in_map(c):
+		return "That's off the map."
+	var d := Vector2(p.x - site.x, p.z - site.z).length()
+	var slope := crew._slope_deg(p)
+	if slope > 32.0:
+		return "Too steep to work from (%d°). Pick flatter ground." % int(slope)
+	if d > 4000.0:
+		return "Too far from the fire (%.1f km); the crew would take hours to walk in." % (d / 1000.0)
+	if d < 120.0:
+		return "Too close to the fire for a safe insertion."
+	insert_at = Vector3(p.x, data.height_at(p.x, p.z), p.z)
+	fx.marker("inc_insert", insert_at, "⬇ Insertion point", Color(0.5, 1.0, 0.6), 24)
+	changed.emit()
+	return ""
+
+
+func dispatch() -> void:
+	if state != "brief" or insert_at == Vector3.INF:
+		return
+	heli.dispatch(insert_at)
+	_dispatched_t = fire.t_now
+	state = "inbound"
+	fire.speed_i = 3
+	main.hud._set_speed(3)
+	changed.emit()
+
+
+# ---------------------------------------------------------------- checks
+
+func _check() -> void:
+	if not fire.active and fire.first_ignition >= 0.0:
+		_end(true, "The fire is out.")
+		return
+	var ha := fire.burnt_ha()
+	var lim: float = ESCAPE_HA.get(rating, 40.0)
+	if ha > lim:
+		_end(false, "The fire has grown past %d ha, beyond what a first-attack crew can hold. It goes to a larger team." % int(lim))
+		return
+	var b := fire._box.grow(MARGIN)
+	if b.size.x > FireSim.AREA_MAX or b.size.y > FireSim.AREA_MAX:
+		_end(false, "The fire has spread too far for a first-attack crew.")
+		return
+	fire.request_area(b)
+
+
+func _on_area(r: Rect2i, cells: PackedByteArray) -> void:
+	if state != "inbound" and state != "ground":
+		return
+	WorkerThreadPool.add_task(_flood.bind(r, cells, fire.t_now))
+
+
+func _flood(r: Rect2i, cells: PackedByteArray, t: float) -> void:
+	## Open fuel reachable from the area's edge is "outside". Burning cells next
+	## to outside fuel are open edges. Runs on a worker thread.
+	var w := r.size.x
+	var h := r.size.y
+	var outside := PackedByteArray()
+	outside.resize(w * h)
+	var q := PackedInt32Array()
+	for x in w:
+		for y in [0, h - 1]:
+			var i: int = y * w + x
+			if cells[i] == 0 and outside[i] == 0:
+				outside[i] = 1
+				q.append(i)
+	for y in h:
+		for x in [0, w - 1]:
+			var i: int = y * w + x
+			if cells[i] == 0 and outside[i] == 0:
+				outside[i] = 1
+				q.append(i)
+	var head := 0
+	while head < q.size():
+		var i := q[head]
+		head += 1
+		var x := i % w
+		var y := i / w
+		if x > 0 and cells[i - 1] == 0 and outside[i - 1] == 0:
+			outside[i - 1] = 1
+			q.append(i - 1)
+		if x < w - 1 and cells[i + 1] == 0 and outside[i + 1] == 0:
+			outside[i + 1] = 1
+			q.append(i + 1)
+		if y > 0 and cells[i - w] == 0 and outside[i - w] == 0:
+			outside[i - w] = 1
+			q.append(i - w)
+		if y < h - 1 and cells[i + w] == 0 and outside[i + w] == 0:
+			outside[i + w] = 1
+			q.append(i + w)
+	var open := []
+	var burning := 0
+	for y in range(1, h - 1):
+		for x in range(1, w - 1):
+			var i := y * w + x
+			if cells[i] != 2:
+				continue
+			burning += 1
+			for nb in [i - 1, i + 1, i - w, i + w]:
+				if outside[nb] == 1:
+					var c := Vector2i(r.position.x + x, r.position.y + y)
+					var n := Vector2i(r.position.x + nb % w, r.position.y + nb / w)
+					open.append([c, n])
+					break
+	_apply_flood.call_deferred(open, burning, t)
+
+
+func _apply_flood(open: Array, burning: int, t: float) -> void:
+	if state != "inbound" and state != "ground":
+		return
+	open_m = open.size() * data.cell
+	if OS.get_cmdline_user_args().has("--debuginc"):
+		print("flood @%s: open %d, burning %d, box %s" % [Weather.clock(fire.w.hour), open.size(), burning, fire._box])
+	var segs := []
+	open_pts = PackedVector3Array()
+	for p in open:
+		var c: Vector2i = p[0]
+		var n: Vector2i = p[1]
+		var cw := (Vector2(c) + Vector2(0.5, 0.5)) * data.cell
+		open_pts.append(Vector3(cw.x, 0.0, cw.y))
+		var a := (Vector2(c) + Vector2(0.5, 0.5) + Vector2(n - c) * 0.5) * data.cell
+		var side := Vector2(-(n - c).y, (n - c).x) * data.cell * 0.5
+		segs.append([Vector3(a.x - side.x, 0, a.y - side.y), Vector3(a.x + side.x, 0, a.y + side.y)])
+	fx.set_segments("inc_open", segs, "open_edge")
+	var was := contained
+	contained = open.is_empty() and burning > 0
+	if open.is_empty() and burning == 0:
+		_end(true, "The fire is out.")
+		return
+	if contained and not was:
+		contained_since = t
+		_say("Fire edge fully inside control lines. Containment has to hold %d min." % int(HOLD / 60.0), 0)
+	elif not contained and was:
+		contained_since = -1.0
+		_say("The fire has an open edge again.", 1)
+	if contained and t - contained_since >= HOLD:
+		_end(true, "Contained: the lines held for %d minutes." % int(HOLD / 60.0))
+	changed.emit()
+
+
+func _on_stats() -> void:
+	pass
+
+
+func _on_injured(who: String) -> void:
+	if state == "inbound" or state == "ground":
+		_end(false, "%s was caught in a burnover. Every crew comes home." % who)
+
+
+func _end(won: bool, why: String) -> void:
+	state = "won" if won else "lost"
+	outcome = why
+	fire.speed_i = 0
+	main.hud._set_speed(0)
+	var w: Dictionary = fire.w
+	var fat := 0.0
+	for mb in crew.members:
+		fat = maxf(fat, mb.fat)
+	report = [
+		"%s at %s" % ["CONTAINED" if won else "NOT CONTAINED", Weather.clock(w.hour)],
+		why,
+		"Area burnt: %.1f ha" % fire.burnt_ha(),
+		"Control line cut: %s   ·   back burn lit: %s" % [Crew._dist_text(crew.line_m), Crew._dist_text(crew.burn_m)],
+		"Time on the fire: %s" % (_hm(fire.t_now - _down_t) if _down_t >= 0.0 else "never reached it"),
+		"Crew: most tired at %d%%   ·   close calls: %d" % [int(fat * 100.0), crew.near_misses],
+	]
+	if won:
+		report.append("Score: %d" % score())
+	_say(why, 0 if won else 2)
+	fx.clear("inc_open")
+	open_pts = PackedVector3Array()
+	changed.emit()
+
+
+func score() -> int:
+	var lim: float = ESCAPE_HA.get(rating, 40.0)
+	var s := 1000.0 * (1.0 - fire.burnt_ha() / lim)
+	s += 300.0 * clampf(1.0 - (fire.t_now - _dispatched_t) / (8.0 * 3600.0), 0.0, 1.0)
+	s -= 150.0 * crew.near_misses
+	var fat := 0.0
+	for mb in crew.members:
+		fat = maxf(fat, mb.fat)
+	s -= 200.0 * maxf(fat - 0.7, 0.0) / 0.3
+	s *= {"Moderate": 1.0, "High": 1.5, "Extreme": 2.5, "Catastrophic": 4.0}.get(rating, 1.0)
+	return maxi(int(s), 0)
+
+
+# ---------------------------------------------------------------- messages
+
+func _on_message(text: String, level: int) -> void:
+	_say(text, level)
+	if level >= 2 and fire.speed_i > 1 and state != "won" and state != "lost":
+		fire.speed_i = 1
+		main.hud._set_speed(1)
+
+
+func _say(text: String, level: int) -> void:
+	messages.append([fire.t_now, text, level])
+	if messages.size() > 60:
+		messages = messages.slice(messages.size() - 60)
+	print("[%s] %s" % [Weather.clock(fire.w.hour if fire.w.has("hour") else 11.0), text])
+	changed.emit()
+
+
+static func _hm(s: float) -> String:
+	return "%d h %02d min" % [int(s / 3600.0), int(fmod(s, 3600.0) / 60.0)]
+
+
+func _run_dir() -> String:
+	var w: Dictionary = fire.w
+	return "to the " + Weather.compass(w.dir + 180.0)
+
+
+func _place_name(p: Vector3) -> String:
+	var e := data.height_at(p.x, p.z)
+	var sl := crew._slope_deg(p)
+	var where := "on a steep slope" if sl > 20.0 else ("on a ridge" if _is_ridge(p) else "in the forest")
+	return "%s at %d m, %.1f km %s of the tower" % [where, int(e), Vector2(p.x - 19470.0, p.z - 11720.0).length() / 1000.0,
+		Weather.compass(rad_to_deg(atan2(p.x - 19470.0, -(p.z - 11720.0))))]
+
+
+func _is_ridge(p: Vector3) -> bool:
+	var h := data.height_at(p.x, p.z)
+	var lower := 0
+	for a in 8:
+		var v := Vector2(150, 0).rotated(a * PI / 4.0)
+		if data.height_at(p.x + v.x, p.z + v.y) < h - 15.0:
+			lower += 1
+	return lower >= 5
+
+
+# ---------------------------------------------------------------- site
+
+func _road_blocks() -> void:
+	## 100 m blocks more than 1.2 km from any mapped road or track.
+	var bw := data.width / 10
+	var bh := data.height / 10
+	var dist := PackedInt32Array()
+	dist.resize(bw * bh)
+	dist.fill(9999)
+	var q := PackedInt32Array()
+	for by in bh:
+		for bx in bw:
+			var hit := false
+			for y in range(by * 10, by * 10 + 10, 3):
+				for x in range(bx * 10, bx * 10 + 10, 3):
+					if data.cover[(y * data.width + x) * 4 + 2] > 0:
+						hit = true
+			if hit:
+				dist[by * bw + bx] = 0
+				q.append(by * bw + bx)
+	var head := 0
+	while head < q.size():
+		var i := q[head]
+		head += 1
+		var x := i % bw
+		var y := i / bw
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var nx: int = x + d.x
+			var ny: int = y + d.y
+			if nx < 0 or ny < 0 or nx >= bw or ny >= bh:
+				continue
+			var j := ny * bw + nx
+			if dist[j] > dist[i] + 1:
+				dist[j] = dist[i] + 1
+				q.append(j)
+	_road_far.resize(bw * bh)
+	for i in dist.size():
+		_road_far[i] = 1 if dist[i] >= 12 else 0
+
+
+func _pick_site(s: int) -> Vector3:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = s * 7919 + 17
+	var bw := data.width / 10
+	var best := data.centre()
+	for tries in 4000:
+		var x := rng.randf_range(3000.0, data.size_m().x - 3000.0)
+		var z := rng.randf_range(3000.0, data.size_m().y - 3000.0)
+		var c := data.cell_of(Vector3(x, 0, z))
+		var b := (c.y / 10) * bw + c.x / 10
+		if b >= _road_far.size() or _road_far[b] == 0 and tries < 3000:
+			continue
+		var i := c.y * data.width + c.x
+		var code := data.cover[i * 4]
+		if not fire.lut_rows.has(code) or fire.lut_rows[code][3] > 0.5 or not fire.is_fire_cell(c):
+			continue
+		var e := data.heights[i]
+		if e < 700.0 or e > 1500.0:
+			continue
+		if data.history[i * 4] < 6:   # burnt in the last few years: not much to carry fire
+			continue
+		var p := Vector3(x, e, z)
+		if crew._slope_deg(p) > 28.0:
+			continue
+		var pr: Dictionary = fire.predict(c)
+		if pr.get("ros", 0.0) < 0.05:
+			continue
+		return p
+	return best
