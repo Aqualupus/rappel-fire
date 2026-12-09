@@ -18,6 +18,9 @@ extends Node3D
 ##   --automode=attack        ...or direct-attack a ring hugging the fire edge (edge: work the open edge; burn: back burn)
 ##   --camcrew=dist,yaw,pitch aim the camera at the crew before the shot
 ##   --autoair / --noair      test: task the bucket heli onto the head every 10 min / don't send it
+##   --airrefuel=H            test: send the bucket heli to refuel early at hour H (autoair waits 1 h)
+##   --slopetest              test (sandbox): light fires on lee and windward forest slopes, then (with --ff)
+##                            print how far each ran uphill and downhill. --nospot: no embers; --noshelter: old wind model
 ##   --camair=dist,yaw,pitch  chase view of the bucket heli on its next drop run (--airstate=dip for the dip)
 ##   --wetline=x1,z1,x2,z2[;...] or head   lay bucket loads along these lines (--wetat=H hours in; --nodry: never dries)
 
@@ -116,6 +119,12 @@ func _ready() -> void:
 		fire.debug_flags |= 1
 	if args.has("nodry"):
 		fire.debug_flags |= 2
+	if args.has("nospot"):
+		fire.debug_flags |= 4
+	if args.has("noshelter"):
+		fire.debug_flags |= 8
+	if args.has("slopetest"):
+		_slope_test_light()
 	if args.has("fire"):
 		for pt in str(args.fire).split(";"):
 			var v: PackedFloat64Array = pt.split_floats(",")
@@ -128,7 +137,7 @@ func _ready() -> void:
 
 func _wet_line() -> void:
 	for part in str(args.wetline).split(";"):
-		# test: a line of bucket loads (x1,z1,x2,z2[;...]), as Firebird would lay them
+		# test: a line of bucket loads (x1,z1,x2,z2[;...]), as Helitack 331 would lay them
 		var v: PackedFloat64Array = part.split_floats(",")
 		var a := Vector3(v[0], 0, v[1]) if v.size() >= 4 else Vector3.ZERO
 		var b := Vector3(v[2], 0, v[3]) if v.size() >= 4 else Vector3.ZERO
@@ -211,6 +220,10 @@ func _process(_dt: float) -> void:
 		_update_sun(fire.w.hour)
 	if _auto_r > 0.0 and incident.state == "ground" and crew.on_ground() == Crew.SIZE:
 		_auto_ring()
+	if incident and args.has("airrefuel") and not _refuel_done and fmod(fire.w.hour, 24.0) >= float(args.airrefuel) and air.can_refuel_now():
+		_refuel_done = true
+		air.refuel_now()
+		_auto_air_t = fire.t_now + 3600.0
 	if incident and args.has("autoair") and incident.state == "ground" and fire.t_now >= _auto_air_t:
 		_auto_air_t = fire.t_now + 600.0
 		_auto_air()
@@ -233,6 +246,7 @@ func _autoplay_start() -> void:
 
 
 var _auto_air_t := 0.0
+var _refuel_done := false
 
 
 func _auto_air() -> void:
@@ -416,6 +430,8 @@ func _shoot(path: String) -> void:
 		_on_cam_moved()
 		for i in 30:
 			await get_tree().process_frame
+	if args.has("slopetest"):
+		await _slope_test_measure()
 	if args.has("firemap"):
 		await fire.debug_png(args.firemap)
 	if args.has("wait"):
@@ -435,3 +451,81 @@ func _shoot(path: String) -> void:
 	img.save_png(path)
 	print("shot saved: ", path)
 	get_tree().quit()
+
+
+# ---------------------------------------------------------------- slope vs wind test
+
+var _slope_fires: Array = []   # {c: Vector2i, up: Vector2, kind: String}
+
+
+func _slope_test_light() -> void:
+	## Pick forest slopes of 12-25 deg facing with (windward) or away from (lee) the wind and light them.
+	var w := fire.w
+	var to := deg_to_rad(w.dir + 180.0)
+	var wt := Vector2(sin(to), -cos(to))
+	var W := fire.W
+	var H := fire.H
+	var hs := data.heights
+	var got := {"lee": 0, "windward": 0}
+	var k := 5   # 50 m baseline
+	for y in range(300, H - 300, 37):
+		for x in range(300, W - 300, 41):
+			var code := fire.fuel_bytes[(y * W + x) * 4 + 3]
+			if code == 0 or not fire.lut_rows.has(code) or fire.lut_rows[code][3] > 0.5:
+				continue
+			var g := Vector2(hs[y * W + x + k] - hs[y * W + x - k], hs[(y + k) * W + x] - hs[(y - k) * W + x]) / (2.0 * k * data.cell)
+			var s := rad_to_deg(atan(g.length()))
+			if s < 12.0 or s > 25.0:
+				continue
+			var up := g.normalized()
+			var kind := ""
+			if up.dot(wt) > 0.85:
+				kind = "windward"
+			elif up.dot(wt) < -0.85:
+				kind = "lee"
+			if kind == "" or got[kind] >= 4:
+				continue
+			# a steady slope 200 m up and down the fall line
+			var ok := true
+			for dd in [-20, 20]:
+				var q := Vector2i(Vector2(x, y) + up * dd)
+				var g2 := Vector2(hs[q.y * W + q.x + k] - hs[q.y * W + q.x - k], hs[(q.y + k) * W + q.x] - hs[(q.y - k) * W + q.x]) / (2.0 * k * data.cell)
+				if rad_to_deg(atan(g2.length())) < 8.0 or g2.normalized().dot(up) < 0.7:
+					ok = false
+			if not ok:
+				continue
+			var far := true
+			for f in _slope_fires:
+				if Vector2(f.c - Vector2i(x, y)).length() < 250:
+					far = false
+			if not far:
+				continue
+			_slope_fires.append({"c": Vector2i(x, y), "up": up, "kind": kind, "slope": s})
+			got[kind] += 1
+			fire.ignite_at(Vector3(x * data.cell, 0, y * data.cell))
+	print("slopetest: wind %s %d km/h, %d fires" % [Weather.compass(w.dir), int(w.wind), _slope_fires.size()])
+
+
+func _slope_test_measure() -> void:
+	var tt: PackedFloat32Array = await fire.read_arrival()
+	var sums := {}
+	for f in _slope_fires:
+		var c: Vector2i = f.c
+		var upv: Vector2 = f.up
+		var up_m := 0.0
+		var down_m := 0.0
+		var n := 0
+		for y in range(c.y - 120, c.y + 121):
+			for x in range(c.x - 120, c.x + 121):
+				if tt[y * fire.W + x] > fire.t_now:
+					continue
+				n += 1
+				var along := Vector2(x - c.x, y - c.y).dot(upv) * data.cell
+				up_m = maxf(up_m, along)
+				down_m = maxf(down_m, -along)
+		print("  %-8s slope %4.1f  uphill %5d m  downhill %5d m  %.1f ha" % [f.kind, f.slope, int(up_m), int(down_m), n * data.cell * data.cell / 10000.0])
+		var s: Array = sums.get(f.kind, [0.0, 0.0, 0])
+		sums[f.kind] = [s[0] + up_m, s[1] + down_m, s[2] + 1]
+	for kk in sums:
+		var s: Array = sums[kk]
+		print("slopetest %s: mean uphill %d m, downhill %d m" % [kk, int(s[0] / s[2]), int(s[1] / s[2])])

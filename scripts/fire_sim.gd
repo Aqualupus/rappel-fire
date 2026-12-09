@@ -85,7 +85,7 @@ var front := PackedInt32Array()   # pairs: x | y<<16, flame*10 | (I/10)<<16
 var plumes := PackedInt32Array()  # pairs: cx | cy<<16, sum(I)/100
 var read_time := 0.0              # sim time the arrays belong to
 var first_ignition := -1.0
-var debug_flags := 0              # 1 = ignore slope, 2 = water never dries
+var debug_flags := 0              # 1 = ignore slope, 2 = water never dries, 4 = no embers, 8 = no terrain wind shelter (old model)
 var crew_q: Array = []            # per queried crew member: {near (m), hot (kW/m), burnt, burning}
 
 
@@ -359,7 +359,7 @@ func _process(delta: float) -> void:
 	if want_read:
 		_since_read = 0.0
 		_reading = true
-		spot_dt = t_now - _read_t
+		spot_dt = t_now - _read_t if debug_flags & 4 == 0 else 0.0
 		_read_t = t_now
 	var p := 1.0 if burning <= 0 else clampf(_front_target / float(burning), 0.0, 1.0)
 	var qp := _query_pos.duplicate() if want_read else PackedFloat32Array()
@@ -511,6 +511,19 @@ func burnt_ha() -> float:
 
 # ---------------------------------------------------------------- CPU twin of the shader's head-fire maths
 
+func shelter(c: Vector2i, hc: float) -> float:
+	## CPU twin of the shader's shelter(): fraction of the open wind reaching the fuel.
+	if debug_flags & 8:
+		return 1.0
+	var to := deg_to_rad(w.dir + 180.0)
+	var up := -Vector2(sin(to), -cos(to))
+	var sx := -90.0
+	for d in [30.0, 60.0, 100.0, 160.0, 240.0, 350.0]:
+		var q := Vector2i((Vector2(c) + up * d / data.cell).round()).clamp(Vector2i.ZERO, Vector2i(W - 1, H - 1))
+		sx = maxf(sx, rad_to_deg(atan((data.heights[q.y * W + q.x] - hc) / d)))
+	return clampf(1.0 - 0.035 * sx, 0.3, 1.1)
+
+
 func predict(c: Vector2i) -> Dictionary:
 	## Head fire if fire arrived at this cell now (flat ground, with the wind).
 	if not data.in_map(c):
@@ -527,8 +540,9 @@ func predict(c: Vector2i) -> Dictionary:
 	var T: float = w.temp - 0.0065 * (hc - Weather.H_REF)
 	var dew := minf(w.dew, T - 0.5)
 	var rh := Weather.rh_from(T, dew)
-	var U: float = w.wind
-	var out := {"burns": true, "temp": T, "rh": rh, "grass": L[3] > 0.5}
+	var sh := shelter(c, hc)
+	var U: float = w.wind * sh
+	var out := {"burns": true, "shelter": sh, "temp": T, "rh": rh, "grass": L[3] > 0.5}
 	var ros: float
 	var wtot: float
 	if L[3] > 0.5:
@@ -565,6 +579,14 @@ func predict(c: Vector2i) -> Dictionary:
 
 
 # ---------------------------------------------------------------- debug
+
+func read_arrival() -> PackedFloat32Array:
+	## Arrival-time grid (testing).
+	var got := []
+	RenderingServer.call_on_render_thread(func(): got.append(rd.texture_get_data(_t, 0)))
+	await RenderingServer.frame_post_draw
+	return got[0].to_float32_array() if got.size() > 0 else PackedFloat32Array()
+
 
 func debug_png(path: String) -> void:
 	## Arrival-time map of the fire's box: hourly bands, black hour lines, flames white.

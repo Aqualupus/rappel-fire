@@ -341,6 +341,8 @@ func _process(_dt: float) -> void:
 		lines.append("If fire reached here now (%.0f°C, RH %.0f%%%s):" % [pr.temp, pr.rh,
 			", grass moisture %.0f%%" % pr.moisture if pr.grass else ", local FFDI %.0f" % pr.ffdi])
 		lines.append("Head fire %.2f km/h  ·  flames %.1f m  ·  %s kW/m" % [pr.ros, pr.flame, _thousands(pr.intensity)])
+		var sh: float = pr.get("shelter", 1.0)
+		lines.append("Wind at the fuel: %d%% of open (%s)" % [int(sh * 100.0), "sheltered lee / gully" if sh < 0.7 else ("exposed" if sh > 1.0 else "open slope")])
 	elif not pr.is_empty():
 		lines.append("")
 		lines.append("Won't carry fire (no fuel)")

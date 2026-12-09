@@ -72,6 +72,7 @@ func start(r: String, s: int) -> void:
 	fire.reset_fire(true)
 	fire.set_time(0.0)
 	crew.reset()
+	crew.callsign = Crew.RAP_CALLSIGNS.pick_random()
 	heli.reset()
 	air.reset()
 	fx.clear_prefix("inc")

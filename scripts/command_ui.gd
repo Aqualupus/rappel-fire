@@ -31,6 +31,7 @@ var contain_lbl: Label
 var air_lbl: Label
 var air_chk: CheckBox
 var air_btn: Button
+var ref_btn: Button
 var bars: Array[ProgressBar] = []
 var names: Array[Label] = []
 var tool_btns := {}
@@ -141,6 +142,12 @@ func setup(m: Node) -> void:
 	rel.focus_mode = Control.FOCUS_NONE
 	rel.pressed.connect(func(): if main.air.requested: main.air.release())
 	arow.add_child(rel)
+	ref_btn = Button.new()
+	ref_btn.text = "Refuel now"
+	ref_btn.tooltip_text = "Quiet spell: send the bucket heli to refuel early. It then stands by at base until you task drops."
+	ref_btn.focus_mode = Control.FOCUS_NONE
+	ref_btn.pressed.connect(func(): main.air.refuel_now(); _refresh_live())
+	arow.add_child(ref_btn)
 	var mrow := HBoxContainer.new()
 	mrow.add_theme_constant_override("separation", 10)
 	cv.add_child(mrow)
@@ -418,9 +425,10 @@ func _refresh_live() -> void:
 			lines.append("Fire: about %.1f ha, burning in %s." % [maxf(f.burnt_ha(), 0.1), main.data.describe(main.data.cell_of(inc.site)).get("fuel_type", "forest")])
 			lines.append("Weather now: %.0f°C, RH %.0f%%, %s %.0f km/h, FFDI %d (%s).  %s" % [
 				w.temp, w.rh, Weather.compass(w.dir), w.wind, w.ffdi, Weather.rating(w.ffdi)[0], main.weather.forecast(f.t_now)])
-			lines.append("%s (6, rappel) on standby. Fly-in: about %d min after dispatch. Rappel needs ground under %d°, 120 m - 4 km from the fire." % [
-				main.crew.callsign, int((Helicopter.SPINUP + 900.0) / 60.0), 32])
-			lines.append("%s (medium helicopter, %d L bucket) can come too: about %d min to the first drop, daylight only." % [
+			dispatch_btn.text = "Dispatch %s  (Enter)" % main.crew.callsign
+			lines.append("%s (%d, rappel) on standby. Fly-in: about %d min after dispatch. Rappel needs ground under %d°, 120 m - 4 km from the fire." % [
+				main.crew.callsign, Crew.SIZE, int((Helicopter.SPINUP + 900.0) / 60.0), 32])
+			lines.append("%s (light helitack, %d L bucket) can come too: about %d min to the first drop, daylight only." % [
 				AirSupport.CALLSIGN, int(AirSupport.LOAD_L), int((AirSupport.SPINUP + 600.0) / 60.0)])
 			lines.append("Win: every burning edge inside your lines, held 30 min. Lose: a burnover, more than %d ha, or not contained by 22:00." % int(Incident.ESCAPE_HA.get(inc.rating, 40.0)))
 			lines.append("" if inc.insert_at != Vector3.INF else ">> Click the map to choose an insertion point.")
@@ -436,6 +444,7 @@ func _refresh_live() -> void:
 		crew_lbl.text = "%s  ·  %s" % [c.callsign, hs if hs != "" else "%d on the ground" % c.on_ground()]
 		air_lbl.text = main.air.status_text()
 		air_btn.visible = not main.air.requested
+		ref_btn.disabled = not main.air.can_refuel_now()
 		task_lbl.text = c.task_text + ("   ·   %d more order(s) queued" % (c.orders.size() - 1) if c.orders.size() > 1 else "")
 		if inc.contained:
 			contain_lbl.text = "CONTAINED %d / %d min" % [int((f.t_now - inc.contained_since) / 60.0), int(Incident.HOLD / 60.0)]

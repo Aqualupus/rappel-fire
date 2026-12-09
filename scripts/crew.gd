@@ -1,6 +1,6 @@
 class_name Crew
 extends Node3D
-## A six-person remote-area rappel crew working to the crew leader's orders.
+## A five-person remote-area rappel crew working to the crew leader's orders.
 ##
 ## Orders (each a path drawn on the ground):
 ##   move    walk the path
@@ -19,13 +19,14 @@ extends Node3D
 signal message(text: String, level: int)   # 0 info, 1 caution, 2 danger
 signal injured(who: String)
 
-const SIZE := 6
-const ROLES := ["Crew leader", "Senior firefighter", "Firefighter", "Firefighter", "Firefighter", "Firefighter"]
-const NAMES := ["Mel", "Tom", "Priya", "Jack", "Sione", "Kate"]
+const SIZE := 5
+const ROLES := ["Crew leader", "Senior firefighter", "Firefighter", "Firefighter", "Firefighter"]
+const NAMES := ["Mel", "Tom", "Priya", "Jack", "Sione"]
+const RAP_CALLSIGNS := ["Heyfield Rap A", "Heyfield Rap B", "Ovens Rap A", "Ovens Rap B"]
 const SPACING := 4.0
 const HAND_LINE_KW := 700.0     # a rakehoe line stops flames up to ~1.5 m
 const ATTACK_KW := 500.0        # hand tools knock down fire below this (suppression band)
-const LINE_PER_PERSON := 45.0   # m/h, light fuel, flat
+const LINE_PER_PERSON := 90.0   # m/h, light fuel, flat (doubled on a rappel firefighter's advice)
 const BURN_OFFSET := 12.0       # m from the line, on the fire side
 const STEP := 5.0               # s of sim time per work step
 
@@ -33,7 +34,7 @@ var main: Node
 var data: TerrainData
 var fire: FireSim
 var fx: LineFx
-var callsign := "Hotel 1"
+var callsign := "Heyfield Rap A"
 var members: Array = []         # {node, pos, fat, state, role, name, legs, tool, torch, flame, phase, moving}
 var head := Vector3.INF
 var trail := PackedVector3Array()
@@ -126,7 +127,7 @@ func land(i: int, p: Vector3) -> void:
 		trail = PackedVector3Array([head])
 		task_text = "On the ground"
 	if on_ground() == SIZE:
-		message.emit("%s: all six on the ground, ropes clear." % callsign, 0)
+		message.emit("%s: all five on the ground, ropes clear." % callsign, 0)
 
 
 # ---------------------------------------------------------------- orders

@@ -6,6 +6,10 @@
 //           and bark fuel join in
 //   grass:  CSIRO grassland model (Cheney et al. 1998) with curing (Cruz 2015)
 //   slope:  ROS x exp(0.069 * slope deg) along each spread direction
+//   shelter: the wind near the ground drops behind ridges and in gullies (max upwind
+//           slope "Sx" over 350 m): a lee slope fire is barely wind-driven, so it
+//           backs up to the ridge faster than it runs down with the wind
+//   understorey: in forest the fire's shape comes from the wind under the canopy
 //   shape:  elliptical spread with length:breadth from wind speed
 //   embers: PHOENIX ember production / launch / viability on a 200 m grid
 //   build-up: a new fire (ignition, spot, back burn) starts at 20 % of its
@@ -79,6 +83,21 @@ float wet_at(ivec2 c) { vec2 w = imageLoad(wet_img, c).rg; return max(w.r - (pc.
 float accel(float age, bool grass) { return 1.0 - 0.8 * exp(-max(age, 0.0) / (grass ? 300.0 : 900.0)); }
 int code_of(vec4 f) { return int(f.a * 255.0 + 0.5); }
 
+// Fraction of the open wind reaching the fuel here: low on lee slopes and in gullies,
+// a little more on exposed windward slopes and crests. Sx = steepest upwind horizon.
+float shelter(ivec2 c, float hc) {
+	if ((pc.flags & 8) != 0) return 1.0;   // flag 8: old model (testing)
+	vec2 up = -vec2(pc.wtx, pc.wtz);
+	ivec2 mx = imageSize(h_img) - 1;
+	const float D[6] = float[6](30.0, 60.0, 100.0, 160.0, 240.0, 350.0);
+	float sx = -90.0;
+	for (int i = 0; i < 6; i++) {
+		ivec2 q = clamp(c + ivec2(round(up * D[i] / pc.cell)), ivec2(0), mx);
+		sx = max(sx, degrees(atan((imageLoad(h_img, q).r - hc) / D[i])));
+	}
+	return clamp(1.0 - 0.035 * sx, 0.3, 1.1);
+}
+
 struct Head {
 	float ros;     // head rate of spread, km/h (flat ground)
 	float lb;      // length : breadth
@@ -113,7 +132,7 @@ Head head_fire(ivec2 c, vec4 f) {
 	float moist = L0.y - 3.0 * north * (steep / sqrt(1.0 + steep * steep)) * pc.sun;
 	o.grass = L0.w > 0.5;
 	o.canopy = L0.z;
-	float U = pc.u10;
+	float U = pc.u10 * shelter(c, o.hc);
 	if (o.grass) {
 		float mf = 9.575 - 0.19625 * T + 0.1356 * rh + moist;
 		float phim = mf < 12.0 ? exp(-0.108 * mf) : (U <= 10.0 ? 0.684 - 0.0342 * mf : 0.547 - 0.0228 * mf);
@@ -143,7 +162,9 @@ Head head_fire(ivec2 c, vec4 f) {
 		o.w = ws + avail * we;
 		o.wtot = o.w + avail * wb;
 		o.ros = ffdi < 1.0 ? 0.0 : 0.0012 * ffdi * o.w;
-		o.lb = min(1.0 + 0.0012 * pow(U, 2.154), 8.0);
+		// shape from the wind under the canopy: wetter, taller forest (wrf > 3) burns rounder
+		float Ul = (pc.flags & 8) != 0 ? U : U * 3.0 / max(L0.x, 3.0);
+		o.lb = min(1.0 + 0.0012 * pow(Ul, 2.154), 8.0);
 		o.ign = clamp((ffdi - 5.0) / 45.0, 0.0, 0.85);
 	}
 	return o;

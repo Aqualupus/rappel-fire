@@ -14,7 +14,7 @@ extends Node3D
 
 signal message(text: String, level: int)
 
-const CALLSIGN := "Firebird 331"
+const CALLSIGN := "Helitack 331"
 const BASE := Vector3(-12000.0, 1400.0, 1500.0)
 const SPINUP := 900.0          # s from request to airborne
 const CRUISE := 55.0           # m/s empty
@@ -27,6 +27,7 @@ const DROP_HALF := 12.0        # m half width of the pattern (~1 L/m2 over 50 x 
 const KNOCK_KW := 3000.0       # flames a full load knocks down
 const ENDURANCE := 8100.0      # s of flying per tank
 const REFUEL := 1500.0         # s on the pad
+const REDEPLOY := 300.0        # s from standby (refuelled, crew at the machine) to airborne
 const LAST_LIGHT := 20.5       # hour of day
 const WIND_LIMIT := 55.0       # km/h mean wind it stands off in
 const CREW_CLEAR := 30.0       # m between the crew and a drop
@@ -37,7 +38,7 @@ var data: TerrainData
 var fire: FireSim
 var crew: Crew
 var fx: LineFx
-var state := "base"            # base, spinup, to_source, dip, to_target, run, hold, rtb, refuel, stood_down
+var state := "base"            # base, spinup, to_source, dip, to_target, run, hold, rtb, refuel, standby, stood_down
 var requested := false
 var loaded := false
 var segs: Array = []           # [a, b] drop runs, worked in turn
@@ -136,6 +137,10 @@ func task(pts: PackedVector3Array) -> void:
 	fx.set_line("air_task", fx.drape(plan if pts.size() == 1 else pts), "plan_drop")
 	if state == "hold":
 		state = "to_target" if loaded else "to_source"
+	elif state == "standby":
+		state = "spinup"
+		timer = REDEPLOY
+		message.emit("%s: copy, recalled from standby. Airborne in %d min." % [CALLSIGN, int(REDEPLOY / 60.0)], 0)
 	message.emit("%s: copy, %s." % [CALLSIGN, "drops on that spot" if segs.size() == 1 else "working along that line, %d loads to cover it" % segs.size()], 0)
 
 
@@ -145,6 +150,20 @@ func release() -> void:
 	if state in ["to_source", "to_target", "run", "dip"]:
 		state = "hold" if loaded else "to_source"
 	message.emit("%s: copy, holding." % CALLSIGN, 0)
+
+
+func refuel_now() -> void:
+	## Send it home to refuel while things are quiet; it then waits on standby until drops are tasked.
+	if not requested or state in ["base", "stood_down", "standby", "refuel", "spinup", "rtb"]:
+		return
+	segs.clear()
+	fx.clear("air_task")
+	_go_home("early refuel")
+	message.emit("%s: copy, returning to refuel. Will stand by at base until you task drops." % CALLSIGN, 0)
+
+
+func can_refuel_now() -> bool:
+	return requested and not state in ["base", "stood_down", "standby", "refuel", "spinup", "rtb"]
 
 
 func stand_down() -> void:
@@ -167,7 +186,8 @@ func status_text() -> String:
 		"run": s = "on the drop run"
 		"hold": s = "holding%s, awaiting tasking" % (" loaded" if loaded else "")
 		"rtb": s = "returning to base (%s)" % why_home
-		"refuel": s = "refuelling, airborne again in %d min" % ceili(timer / 60.0)
+		"refuel": s = ("refuelling, %d min, then standby" if why_home == "early refuel" else "refuelling, airborne again in %d min") % ceili(timer / 60.0)
+		"standby": s = "refuelled, standing by at base (task drops to recall)"
 		"base": s = "at base (%s)" % why_home
 		"stood_down": s = "stood down for the night"
 	return "%s: %s  ·  %d drops, %s" % [CALLSIGN, s, drops, _litres_text()]
@@ -184,7 +204,7 @@ func _process(delta: float) -> void:
 	_last_t = fire.t_now
 	if dt < 0.0 or dt > 7200.0:
 		dt = 0.0
-	if state == "base" or state == "stood_down":
+	if state == "base" or state == "stood_down" or state == "standby":
 		if visible:
 			visible = false
 		return
@@ -202,6 +222,8 @@ func _process(delta: float) -> void:
 
 
 func _step(dt: float) -> void:
+	if state == "base" or state == "stood_down" or state == "standby":
+		return   # landed part-way through a long frame
 	var w: Dictionary = fire.w
 	var hod := fmod(w.hour, 24.0)
 	if state == "spinup" or state == "refuel":
@@ -211,6 +233,11 @@ func _step(dt: float) -> void:
 			message.emit("%s: too close to last light to fly again. Stood down for the night." % CALLSIGN, 1)
 			return
 		if timer <= 0.0:
+			if state == "refuel" and why_home == "early refuel" and segs.is_empty():
+				state = "standby"
+				flown = 0.0
+				message.emit("%s: refuelled, on standby at base. Task drops to bring it back (about %d min to airborne)." % [CALLSIGN, int(REDEPLOY / 60.0)], 0)
+				return
 			if w.wind >= WIND_LIMIT:
 				_say_once("wind_wait", "%s: wind too strong to bucket (%d km/h). Waiting on the pad." % [CALLSIGN, int(w.wind)], 1)
 				timer = 300.0
@@ -314,7 +341,7 @@ func _step(dt: float) -> void:
 		"rtb":
 			if _fly(BASE, 300.0, CRUISE, dt) < 10.0:
 				visible = false
-				if why_home == "fuel":
+				if why_home == "fuel" or why_home == "early refuel":
 					state = "refuel"
 					timer = REFUEL
 				elif why_home == "wind":
@@ -327,6 +354,8 @@ func _step(dt: float) -> void:
 
 
 func _go_home(why: String) -> void:
+	if OS.get_cmdline_user_args().has("--debugair"):
+		print("air: home (%s) from %s at %d" % [why, state, int(fire.t_now)])
 	why_home = why
 	state = "rtb"
 	if loaded:
