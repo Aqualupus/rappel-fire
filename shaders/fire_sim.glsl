@@ -458,14 +458,17 @@ void crew_query(uint i) {
 }
 
 // mode 8: what each cell of the region means for containment
-//   0 open fuel, 1 break (no fuel / control line / out / burnt out), 2 burning or able to re-light
+//   0 open fuel, 1 break (no fuel, or a control line / tracked edge that isn't burning),
+//   2 fire: burning or able to re-light, 3 fire: burnt and cold (out, or burnt out), not yet tracked
 void area_status(ivec2 c, ivec2 g) {
 	uint v = 1u;
 	vec4 f = imageLoad(fuel_img, c);
 	float T = imageLoad(t_img, c).r;
 	if (T <= pc.t_now) {
 		int fl = flags_at(c);
-		if ((fl & OUT) == 0 && pc.t_now - T < ((fl & 1) != 0 ? pc.win_grass : pc.win_forest)) v = 2u;
+		bool hot = (fl & OUT) == 0 && pc.t_now - T < ((fl & 1) != 0 ? pc.win_grass : pc.win_forest);
+		if (hot) v = 2u;
+		else if (line_at(c) <= 0.0) v = 3u;
 	} else if (burnable(f) && line_at(c) <= 0.0) {
 		v = 0u;
 	}

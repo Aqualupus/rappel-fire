@@ -15,12 +15,18 @@ extends Node3D
 ##   --sandbox                free play instead of an incident
 ##   --incident=High          incident on a generated day of this rating (with --seed)
 ##   --autoplay=R             test: insert the crew upwind and cut a ring of radius R m around the fire
+##   --autotrack              test: with --automode=edge, switch to tracking dead edge when no live edge is left
 ##   --automode=attack        ...or direct-attack a ring hugging the fire edge (edge: work the open edge; burn: back burn)
 ##   --camcrew=dist,yaw,pitch aim the camera at the crew before the shot
 ##   --autoair / --noair      test: task the bucket heli onto the head every 10 min / don't send it
 ##   --airrefuel=H            test: send the bucket heli to refuel early at hour H (autoair waits 1 h)
 ##   --slopetest              test (sandbox): light fires on lee and windward forest slopes, then (with --ff)
 ##                            print how far each ran uphill and downhill. --nospot: no embers; --noshelter: old wind model
+##   --fpslog=S               test: play S real seconds at --speed=N (0-4), camera following the crew
+##                            (--camfollow=dist,yaw,pitch), printing fps and frame costs every second
+##   --shadowsplits=2|4 --shadowmul=K   test shadow cascades / distance (K x camera distance)
+##   --hide=smoke,flames,shadows,ssao,glow,ghost,lines   test: switch effects off (with --fpslog)
+##   --fpsat=H                with --fpslog: fast-forward to hour H first
 ##   --camair=dist,yaw,pitch  chase view of the bucket heli on its next drop run (--airstate=dip for the dip)
 ##   --wetline=x1,z1,x2,z2[;...] or head   lay bucket loads along these lines (--wetat=H hours in; --nodry: never dries)
 
@@ -40,6 +46,7 @@ var incident: Incident
 var cmd: CommandUi
 var _auto_r := 0.0
 var sun: DirectionalLight3D
+var shadow_mul := 2.5             # shadow distance as a multiple of the camera distance
 var env: Environment
 var sky_mat: ProceduralSkyMaterial
 var daylight := 1.0
@@ -133,6 +140,8 @@ func _ready() -> void:
 		_wet_line()
 	if args.has("shot"):
 		_shoot(args.shot)
+	if args.has("fpslog"):
+		_fps_log()
 
 
 func _wet_line() -> void:
@@ -200,6 +209,11 @@ func _setup_world() -> void:
 	sun.light_color = Color(1.0, 0.95, 0.86)
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 8000.0
+	# 2 cascades over 2.5x the camera distance: shadows were the biggest GPU cost (trees drawn per cascade)
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	if args.has("shadowsplits"):
+		sun.directional_shadow_mode = [0, DirectionalLight3D.SHADOW_ORTHOGONAL, DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS, 0, DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS][int(args.shadowsplits)]
+	shadow_mul = float(args.get("shadowmul", shadow_mul))
 	add_child(sun)
 
 
@@ -212,7 +226,7 @@ func _on_cam_moved() -> void:
 	if trees: trees.update_view(c, rig.pivot)
 	# haze: realistic at ground level, almost none over the sand table
 	env.fog_density = clampf(0.00005 * 3000.0 / maxf(rig.dist, 300.0), 0.000004, 0.00015)
-	sun.directional_shadow_max_distance = clampf(rig.dist * 4.0, 600.0, 120000.0)
+	sun.directional_shadow_max_distance = clampf(rig.dist * shadow_mul, 500.0, 120000.0)
 
 
 func _process(_dt: float) -> void:
@@ -220,6 +234,14 @@ func _process(_dt: float) -> void:
 		_update_sun(fire.w.hour)
 	if _auto_r > 0.0 and incident.state == "ground" and crew.on_ground() == Crew.SIZE:
 		_auto_ring()
+	if args.has("autotrack") and incident and incident.state == "ground" and crew.orders.is_empty() and _auto_r == 0.0 			and incident.open_pts.size() > 0 and fire.t_now >= _auto_air_t2:
+		_auto_air_t2 = fire.t_now + 300.0
+		var all_dead := incident.dead_pts.size() == incident.open_pts.size()
+		crew.order("track" if all_dead else "attack", PackedVector3Array([incident.dead_pts[0] if all_dead else incident.open_pts[0]]))
+	if args.has("autotrack") and incident and incident.state == "ground" and not crew.orders.is_empty() 			and crew.orders[0].kind == "edge" and incident.open_pts.size() > 0 and incident.dead_pts.size() == incident.open_pts.size():
+		crew.order("track", PackedVector3Array([incident.dead_pts[0]]))
+	if args.has("autotrack") and incident and incident.state == "ground" and not crew.orders.is_empty() 			and crew.orders[0].kind == "track_edge" and incident.dead_pts.size() < incident.open_pts.size() and incident.dead_pts.size() * 3 < incident.open_pts.size():
+		crew.order("attack", PackedVector3Array([incident.open_pts[0]]))
 	if incident and args.has("airrefuel") and not _refuel_done and fmod(fire.w.hour, 24.0) >= float(args.airrefuel) and air.can_refuel_now():
 		_refuel_done = true
 		air.refuel_now()
@@ -247,6 +269,7 @@ func _autoplay_start() -> void:
 
 var _auto_air_t := 0.0
 var _refuel_done := false
+var _auto_air_t2 := 0.0
 
 
 func _auto_air() -> void:
@@ -424,6 +447,10 @@ func _shoot(path: String) -> void:
 		for i in 30:
 			await get_tree().process_frame
 	if args.has("camcrew") and crew.head != Vector3.INF:
+		var spread := PackedStringArray()
+		for mb in crew.members:
+			spread.append("%.0f" % Vector2(mb.pos.x - crew.head.x, mb.pos.z - crew.head.z).length())
+		print("crew offsets from head (m): ", ", ".join(spread), " | ", crew.task_text)
 		var v: PackedFloat64Array = str(args.camcrew).split_floats(",")
 		var hp: Vector3 = crew.members[2].pos
 		rig.look_at_point(hp + Vector3(0, 1.5, 0), v[0], deg_to_rad(v[1]), deg_to_rad(v[2]))
@@ -442,7 +469,7 @@ func _shoot(path: String) -> void:
 		await get_tree().process_frame
 	print("fps: ", Engine.get_frames_per_second())
 	if air: print(air.status_text())
-	if incident: print("incident: ", incident.state, " | ", incident.outcome, " | open edge ", incident.open_m, " m | crew line ", crew.line_m, " m | ", crew.task_text)
+	if incident: print("incident: ", incident.state, " | ", incident.outcome, " | untracked edge ", incident.open_m, " m (dead ", incident.dead_m, ") | crew line ", int(crew.line_m), " m, tracked ", int(crew.track_m), " m | ", crew.task_text)
 	if fire.first_ignition >= 0.0:
 		_print_fire()
 		fx.debug_print()
@@ -529,3 +556,68 @@ func _slope_test_measure() -> void:
 	for kk in sums:
 		var s: Array = sums[kk]
 		print("slopetest %s: mean uphill %d m, downhill %d m" % [kk, int(s[0] / s[2]), int(s[1] / s[2])])
+
+
+# ---------------------------------------------------------------- performance log
+
+func _fps_log() -> void:
+	var vp := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp, true)
+	var secs := float(args.fpslog)
+	while not trees.is_settled():
+		await get_tree().process_frame
+	if args.has("autoplay"):
+		await _autoplay_start()
+	if args.has("fpsat"):
+		# jump ahead to this hour of day, then hold a fixed view
+		while incident and incident.state != "ground":
+			await get_tree().process_frame
+		fire.turbo_to = fire.t_now + (float(args.fpsat) - fire.w.hour) * 3600.0
+		while fire.t_now < fire.turbo_to:
+			await get_tree().process_frame
+	for h in str(args.get("hide", "")).split(",", false):
+		match h:
+			"smoke": fx.smoke.visible = false
+			"flames": fx.flames.visible = false
+			"trees": trees.visible = false
+			"shadows": sun.shadow_enabled = false
+			"fog": env.fog_enabled = false; env.volumetric_fog_enabled = false
+			"lines": line_fx.visible = false
+			"ghost":
+				for mb in crew.members:
+					crew._set_ghost(mb.node, null)
+			"glow": env.glow_enabled = false
+			"ssao": env.ssao_enabled = false; env.ssil_enabled = false; env.sdfgi_enabled = false
+	var cf: PackedFloat64Array = str(args.get("camfollow", "120,30,-35")).split_floats(",")
+	var t0 := Time.get_ticks_msec()
+	var next := 1000
+	var frames := 0
+	var worst := 0.0
+	var last := Time.get_ticks_usec()
+	var all := []
+	while Time.get_ticks_msec() - t0 < secs * 1000.0:
+		await get_tree().process_frame
+		if incident and incident.state in ["ground", "won", "lost"] and args.has("speed"):
+			fire.speed_i = int(args.speed)
+		var now := Time.get_ticks_usec()
+		worst = maxf(worst, (now - last) / 1000.0)
+		last = now
+		frames += 1
+		if crew.head != Vector3.INF:
+			rig.look_at_point(crew.head, cf[0], deg_to_rad(cf[1]), deg_to_rad(cf[2]))
+			_on_cam_moved()
+		if Time.get_ticks_msec() - t0 >= next:
+			next += 1000
+			all.append(frames)
+			print("fps %3d  worst %5.1f ms  proc %5.1f ms  cpu %5.1f  gpu %5.1f ms  draws %5d  prims %7dk  objs %5d | %s %s x%d burning %d" % [
+				frames, worst, Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
+				RenderingServer.viewport_get_measured_render_time_cpu(vp), RenderingServer.viewport_get_measured_render_time_gpu(vp),
+				Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+				Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1000,
+				Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME),
+				Weather.clock(fire.w.hour), incident.state if incident else "-", int(fire.speed()), fire.burning])
+			frames = 0
+			worst = 0.0
+	all.sort()
+	print("fpslog: median %d, min %d" % [all[all.size() / 2], all[0]])
+	get_tree().quit()

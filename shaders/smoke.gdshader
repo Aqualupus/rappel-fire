@@ -5,22 +5,13 @@ render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, skip_vertex_tr
 
 uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
 uniform float daylight = 1.0;
+uniform sampler2D noise_tex : filter_linear_mipmap, repeat_enable;   // baked fbm (one fetch instead of 4 octaves)
 
 varying float age;
 varying float rnd;
 varying float str;
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float vnoise(vec2 p) {
-	vec2 i = floor(p), f = fract(p);
-	vec2 u = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
-}
-float fbm(vec2 p) {
-	float v = 0.0, a = 0.5;
-	for (int i = 0; i < 4; i++) { v += a * vnoise(p); p *= 2.1; a *= 0.5; }
-	return v;
-}
+float fbm(vec2 p) { return texture(noise_tex, p * 0.125).r; }
 
 void vertex() {
 	vec3 c = MODEL_MATRIX[3].xyz;
@@ -30,7 +21,12 @@ void vertex() {
 	float size = (50.0 + 120.0 * str) * (0.6 + 5.0 * age);
 	float ang = rnd * 6.28 + TIME * 0.04 * (rnd - 0.5);
 	vec2 v = mat2(vec2(cos(ang), sin(ang)), vec2(-sin(ang), cos(ang))) * VERTEX.xy * size;
-	VERTEX = (VIEW_MATRIX * vec4(c, 1.0)).xyz + vec3(v, 0.0);
+	vec3 vc = (VIEW_MATRIX * vec4(c, 1.0)).xyz;
+	// a puff the camera is inside covers the screen many times over: shrink it away
+	// (fill rate, not looks: a soft fog of puffs the camera sits in reads the same)
+	float near_k = smoothstep(0.3, 1.0, -vc.z / max(size, 1.0));
+	VERTEX = vc + vec3(v * near_k, 0.0);
+	str *= near_k;
 }
 
 void fragment() {

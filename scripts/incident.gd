@@ -14,6 +14,7 @@ extends Node
 signal changed
 
 const PRERUN := 2400.0          # s the fire burns before it is reported
+const DEAD_R := 2                # cells (20 m): an edge is "dead" with no heat this close inside it
 const HOLD := 1800.0            # s a containment has to hold
 const ESCAPE_HA := {"Moderate": 60.0, "High": 40.0, "Extreme": 25.0, "Catastrophic": 25.0}
 const END_HOUR := 22.0
@@ -35,6 +36,10 @@ var site := Vector3.INF
 var insert_at := Vector3.INF
 var contained_since := -1.0
 var contained := false
+var dead_pts := PackedVector3Array()   # untracked edge with no heat near it: can be tracked fast
+var dead_m := 0.0
+var _area_r := Rect2i()
+var _area_cells := PackedByteArray()
 var open_m := 0.0               # metres of fire edge still open
 var open_pts := PackedVector3Array()   # centres of burning cells with an open edge
 var outcome := ""
@@ -155,9 +160,6 @@ func dispatch() -> void:
 # ---------------------------------------------------------------- checks
 
 func _check() -> void:
-	if not fire.active and fire.first_ignition >= 0.0:
-		_end(true, "The fire is out.")
-		return
 	var ha := fire.burnt_ha()
 	var lim: float = ESCAPE_HA.get(rating, 40.0)
 	if ha > lim:
@@ -177,8 +179,9 @@ func _on_area(r: Rect2i, cells: PackedByteArray) -> void:
 
 
 func _flood(r: Rect2i, cells: PackedByteArray, t: float) -> void:
-	## Open fuel reachable from the area's edge is "outside". Burning cells next
-	## to outside fuel are open edges. Runs on a worker thread.
+	## Open fuel reachable from the area's edge is "outside". Fire cells (burning or
+	## burnt) next to outside fuel are untracked edge: "live" with heat within
+	## DEAD_R, otherwise "dead". Runs on a worker thread.
 	var w := r.size.x
 	var h := r.size.y
 	var outside := PackedByteArray()
@@ -216,29 +219,49 @@ func _flood(r: Rect2i, cells: PackedByteArray, t: float) -> void:
 			q.append(i + w)
 	var open := []
 	var burning := 0
+	var rr := DEAD_R
 	for y in range(1, h - 1):
 		for x in range(1, w - 1):
 			var i := y * w + x
-			if cells[i] != 2:
+			var v := cells[i]
+			if v == 2:
+				burning += 1
+			if v < 2:
 				continue
-			burning += 1
 			for nb in [i - 1, i + 1, i - w, i + w]:
 				if outside[nb] == 1:
 					var c := Vector2i(r.position.x + x, r.position.y + y)
 					var n := Vector2i(r.position.x + nb % w, r.position.y + nb / w)
-					open.append([c, n])
+					var dead := true
+					for dy in range(-rr, rr + 1):
+						for dx in range(-rr, rr + 1):
+							if dx * dx + dy * dy > rr * rr:
+								continue
+							var xx := x + dx
+							var yy := y + dy
+							if xx >= 0 and yy >= 0 and xx < w and yy < h and cells[yy * w + xx] == 2:
+								dead = false
+								break
+						if not dead:
+							break
+					open.append([c, n, dead])
 					break
-	_apply_flood.call_deferred(open, burning, t)
+	_apply_flood.call_deferred(open, burning, t, r, cells)
 
 
-func _apply_flood(open: Array, burning: int, t: float) -> void:
+func _apply_flood(open: Array, burning: int, t: float, r: Rect2i, cells: PackedByteArray) -> void:
 	if state != "inbound" and state != "ground":
 		return
+	_area_r = r
+	_area_cells = cells
 	open_m = open.size() * data.cell
 	if OS.get_cmdline_user_args().has("--debuginc"):
 		print("flood @%s: open %d, burning %d, box %s" % [Weather.clock(fire.w.hour), open.size(), burning, fire._box])
 	var segs := []
+	var dsegs := []
 	open_pts = PackedVector3Array()
+	dead_pts = PackedVector3Array()
+	dead_m = 0.0
 	for p in open:
 		var c: Vector2i = p[0]
 		var n: Vector2i = p[1]
@@ -246,22 +269,48 @@ func _apply_flood(open: Array, burning: int, t: float) -> void:
 		open_pts.append(Vector3(cw.x, 0.0, cw.y))
 		var a := (Vector2(c) + Vector2(0.5, 0.5) + Vector2(n - c) * 0.5) * data.cell
 		var side := Vector2(-(n - c).y, (n - c).x) * data.cell * 0.5
-		segs.append([Vector3(a.x - side.x, 0, a.y - side.y), Vector3(a.x + side.x, 0, a.y + side.y)])
+		var sg := [Vector3(a.x - side.x, 0, a.y - side.y), Vector3(a.x + side.x, 0, a.y + side.y)]
+		if p[2]:
+			dead_pts.append(Vector3(cw.x, 0.0, cw.y))
+			dead_m += data.cell
+			dsegs.append(sg)
+		else:
+			segs.append(sg)
 	fx.set_segments("inc_open", segs, "open_edge")
+	fx.set_segments("inc_dead", dsegs, "dead_edge")
 	var was := contained
-	contained = open.is_empty() and burning > 0
-	if open.is_empty() and burning == 0:
-		_end(true, "The fire is out.")
-		return
+	contained = open.is_empty()
 	if contained and not was:
 		contained_since = t
-		_say("Fire edge fully inside control lines. Containment has to hold %d min." % int(HOLD / 60.0), 0)
+	if open.is_empty() and burning == 0:
+		_end(true, "The fire is out and its whole edge is tracked.")
+		return
+	if contained and not was:
+		_say("Whole fire edge tracked (control line, direct attack or dead edge). It has to hold %d min." % int(HOLD / 60.0), 0)
 	elif not contained and was:
 		contained_since = -1.0
-		_say("The fire has an open edge again.", 1)
+		_say("The fire has an untracked edge again.", 1)
 	if contained and t - contained_since >= HOLD:
 		_end(true, "Contained: the lines held for %d minutes." % int(HOLD / 60.0))
 	changed.emit()
+
+
+func hot_near(p: Vector3, radius_m: float) -> bool:
+	## Is anything burning or able to re-light within radius_m of p (as of the last check)?
+	if _area_cells.is_empty():
+		return false
+	var c := data.cell_of(p) - _area_r.position
+	var rr := int(ceil(radius_m / data.cell))
+	var w := _area_r.size.x
+	for dy in range(-rr, rr + 1):
+		for dx in range(-rr, rr + 1):
+			var x := c.x + dx
+			var y := c.y + dy
+			if x < 0 or y < 0 or x >= w or y >= _area_r.size.y or dx * dx + dy * dy > rr * rr:
+				continue
+			if _area_cells[y * w + x] == 2:
+				return true
+	return false
 
 
 func _on_stats() -> void:
@@ -286,7 +335,7 @@ func _end(won: bool, why: String) -> void:
 		"%s at %s" % ["CONTAINED" if won else "NOT CONTAINED", Weather.clock(w.hour)],
 		why,
 		"Area burnt: %.1f ha" % fire.burnt_ha(),
-		"Control line cut: %s   ·   back burn lit: %s" % [Crew._dist_text(crew.line_m), Crew._dist_text(crew.burn_m)],
+		"Control line cut: %s   ·   dead edge tracked: %s   ·   back burn lit: %s" % [Crew._dist_text(crew.line_m), Crew._dist_text(crew.track_m), Crew._dist_text(crew.burn_m)],
 		"Time on the fire: %s" % (_hm(fire.t_now - _down_t) if _down_t >= 0.0 else "never reached it"),
 		"Crew: most tired at %d%%   ·   close calls: %d" % [int(fat * 100.0), crew.near_misses],
 		"Air: %s" % ("%d bucket drops, %s" % [air.drops, air._litres_text()] if air.requested else "none used"),
@@ -295,7 +344,9 @@ func _end(won: bool, why: String) -> void:
 		report.append("Score: %d" % score())
 	_say(why, 0 if won else 2)
 	fx.clear("inc_open")
+	fx.clear("inc_dead")
 	open_pts = PackedVector3Array()
+	dead_pts = PackedVector3Array()
 	air.stand_down()
 	changed.emit()
 

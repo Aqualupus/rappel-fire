@@ -195,7 +195,7 @@ func set_sandbox(on: bool) -> void:
 		r.visible = on
 	if not on:
 		ignite_btn.button_pressed = false
-	_help.text = (HELP_COMMON + ("I light fire (click or drag) · " if on else "V move · L cut line · B back burn · K direct attack · X bucket drops · H hold · Tab find crew · ")
+	_help.text = (HELP_COMMON + ("I light fire (click or drag) · " if on else "V move · L cut line · B back burn · K direct attack · T track dead edge · X bucket drops · H hold · Tab find crew · ")
 		+ "6 fire spread · 7 intensity\n" + CREDITS)
 
 

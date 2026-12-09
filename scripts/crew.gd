@@ -11,6 +11,10 @@ extends Node3D
 ##   edge    (attack with a single click) work the open fire edge from that point:
 ##           the crew keeps moving to the nearest uncontained edge, knocking it
 ##           down and scratching line, until nothing they can reach is open
+##   track   track a dead edge along a path: no flame or heat within ~20 m, so the
+##           crew walks it spread out in a line into the black, scratching where
+##           needed. Much faster than direct attack; stops where the edge is live.
+##   track_edge (track with a single click) follow the dead edge from that point
 ##
 ## Work rates follow published hand-crew figures: about 45 m of line an hour per
 ## firefighter in light fuel on flat ground, slower in heavy or shrubby fuel, on
@@ -25,6 +29,9 @@ const NAMES := ["Mel", "Tom", "Priya", "Jack", "Sione"]
 const RAP_CALLSIGNS := ["Heyfield Rap A", "Heyfield Rap B", "Ovens Rap A", "Ovens Rap B"]
 const SPACING := 4.0
 const HAND_LINE_KW := 700.0     # a rakehoe line stops flames up to ~1.5 m
+const TRACK_KW := 300.0         # a tracked dead edge: scratched where needed, holds smouldering edge
+const TRACK_RATE := 4.0         # x the line cutting rate (capped at walking speed)
+const TRACK_SPREAD := 5.0       # m between crew members strung out into the black
 const ATTACK_KW := 500.0        # hand tools knock down fire below this (suppression band)
 const LINE_PER_PERSON := 90.0   # m/h, light fuel, flat (doubled on a rappel firefighter's advice)
 const BURN_OFFSET := 12.0       # m from the line, on the fire side
@@ -41,6 +48,7 @@ var trail := PackedVector3Array()
 var orders: Array = []
 var task_text := "Standing by at base"
 var line_m := 0.0
+var track_m := 0.0
 var burn_m := 0.0
 var near_misses := 0
 var _oid := 0
@@ -71,6 +79,7 @@ func reset() -> void:
 	trail = PackedVector3Array()
 	orders.clear()
 	line_m = 0.0
+	track_m = 0.0
 	burn_m = 0.0
 	near_misses = 0
 	_line_pts.clear()
@@ -145,20 +154,22 @@ func order(kind: String, pts: PackedVector3Array, queue := false) -> bool:
 	var d := fx.drape(pts, 2.0)
 	if kind == "attack" and pts.size() == 1:
 		kind = "edge"
+	if kind == "track" and pts.size() == 1:
+		kind = "track_edge"
 	var o := {"id": _oid, "kind": kind, "pts": d, "cum": _cumulative(d), "prog": 0.0, "painted": 0.0,
 		"lit": -1e9, "out": -1e9, "phase": "approach", "work": 0.0}
 	o.len = o.cum[o.cum.size() - 1]
 	_oid += 1
 	orders.append(o)
 	if d.size() > 1:
-		fx.set_line("crew_plan_%d" % o.id, d, {"move": "plan_move", "cut": "plan_cut", "burn": "plan_burn", "attack": "plan_attack"}[kind])
-	if kind == "edge":
+		fx.set_line("crew_plan_%d" % o.id, d, {"move": "plan_move", "cut": "plan_cut", "burn": "plan_burn", "attack": "plan_attack", "track": "plan_track"}[kind])
+	if kind == "edge" or kind == "track_edge":
 		o.trail = PackedVector3Array()
 		o.paint_from = Vector3.INF
 	if kind == "burn":
 		_check_burn(d)
 	var what: String = {"move": "moving", "cut": "cutting line", "burn": "back burning", "attack": "direct attack",
-		"edge": "working the fire edge"}[kind]
+		"edge": "working the fire edge", "track": "tracking dead edge", "track_edge": "tracking the dead edge"}[kind]
 	message.emit("%s: copy, %s (%s)." % [callsign, what, _dist_text(o.len)] if o.len > 1.0 else "%s: copy, %s." % [callsign, what], 0)
 	return true
 
@@ -188,7 +199,7 @@ func _anchored(p: Vector3) -> bool:
 			if Vector2(q.x - p.x, q.z - p.z).length() < 25.0:
 				return true
 	for o in orders:
-		if o.kind == "cut" or o.kind == "attack":
+		if o.kind == "cut" or o.kind == "attack" or o.kind == "track":
 			for q: Vector3 in o.pts:
 				if Vector2(q.x - p.x, q.z - p.z).length() < 25.0:
 					return true
@@ -242,7 +253,7 @@ func _step(dt: float) -> void:
 
 func _work(o: Dictionary, dt: float) -> String:
 	var kind: String = o.kind
-	if kind == "edge":
+	if kind == "edge" or kind == "track_edge":
 		return _work_edge(o, dt)
 	if o.len < 1.0:
 		# a point: mop up around it
@@ -267,6 +278,15 @@ func _work(o: Dictionary, dt: float) -> String:
 			rate = _cut_rate(head)
 		"attack":
 			rate = _cut_rate(head) * 1.3
+		"track":
+			rate = _track_rate(head, _point_at(o, o.prog + 5.0))
+			if main.incident and main.incident.hot_near(_point_at(o, o.prog + 10.0), 20.0):
+				rate = 0.0
+				if not o.get("warned", false):
+					o.warned = true
+					message.emit("%s: live fire on this section, it needs direct attack (K) before we can track it." % callsign, 1)
+			else:
+				o.warned = false
 		"burn":
 			rate = _walk_speed(head, _point_at(o, o.prog + 5.0)) * 0.5
 			act = "burn"
@@ -274,12 +294,16 @@ func _work(o: Dictionary, dt: float) -> String:
 	o.prog = minf(o.len, o.prog + rate * dt)
 	head = _point_at(o, o.prog)
 	var done: bool = o.prog >= o.len - 0.01
-	if kind == "cut" or kind == "attack":
+	if kind == "cut" or kind == "attack" or kind == "track":
 		if o.prog - o.painted >= 10.0 or done:
-			fire.paint_line(_point_at(o, o.painted), head, HAND_LINE_KW)
-			line_m += o.prog - o.painted
+			fire.paint_line(_point_at(o, o.painted), head, TRACK_KW if kind == "track" else HAND_LINE_KW)
+			if kind == "track":
+				fire.put_out(head, 2, ATTACK_KW)
+				track_m += o.prog - o.painted
+			else:
+				line_m += o.prog - o.painted
 			o.painted = o.prog
-			fx.set_line("crew_cut_%d" % o.id, _slice(o, o.prog), "cut")
+			fx.set_line("crew_cut_%d" % o.id, _slice(o, o.prog), "tracked" if kind == "track" else "cut")
 		if kind == "attack" and fire.t_now - o.out >= 15.0:
 			o.out = fire.t_now
 			fire.put_out(head, 2, ATTACK_KW)
@@ -298,13 +322,13 @@ func _work(o: Dictionary, dt: float) -> String:
 			burn_m += o.prog - maxf(o.lit, 0.0) if o.lit > -1e8 else 0.0
 			o.lit = o.prog
 			fx.set_line("crew_burn_%d" % o.id, _offset_slice(o, o.prog, c), "burnt_line")
-	var label: String = {"move": "Walking", "cut": "Cutting line", "attack": "Direct attack", "burn": "Back burning"}[kind]
+	var label: String = {"move": "Walking", "cut": "Cutting line", "attack": "Direct attack", "burn": "Back burning", "track": "Tracking dead edge"}[kind]
 	var r_h := rate * 3600.0
 	task_text = "%s: %s of %s   (%s/h)" % [label, _dist_text(o.prog), _dist_text(o.len), _dist_text(r_h)]
 	if done:
 		o.done = true
 	if p0 == o.prog and rate <= 0.0:
-		task_text = "%s: stalled" % label
+		task_text = "%s: stalled%s" % [label, ", live fire ahead (needs direct attack)" if kind == "track" else ""]
 	return act
 
 
@@ -312,7 +336,9 @@ func _work_edge(o: Dictionary, dt: float) -> String:
 	## Follow the open fire edge: go to the nearest open edge cell (preferring ones
 	## close by, so the crew works along the edge), knock it down, scratch line behind.
 	var inc: Incident = main.incident
-	var pts: PackedVector3Array = inc.open_pts
+	var track: bool = o.kind == "track_edge"
+	var pts: PackedVector3Array = inc.dead_pts if track else inc.open_pts
+	var who := "Tracking" if track else "Working the edge"
 	var best := Vector3.INF
 	var bd := 1e9
 	# edge cells the crew has just worked: skip them until the next containment check shows them again
@@ -333,8 +359,14 @@ func _work_edge(o: Dictionary, dt: float) -> String:
 			best = p
 	o.work += dt
 	if best == Vector3.INF:
-		task_text = "Working the edge: no open edge right now, patrolling for flare-ups"
 		o.paint_from = Vector3.INF
+		if track:
+			if o.work > 60.0:
+				o.done = true
+				o.live_left = inc.open_pts.size() > inc.dead_pts.size()
+			task_text = "Tracking: looking for dead edge"
+			return "rest"
+		task_text = "Working the edge: no open edge right now, patrolling for flare-ups"
 		return "rest"
 	# stand a few metres outside the burning cell, on the unburnt side
 	var target := best
@@ -343,11 +375,15 @@ func _work_edge(o: Dictionary, dt: float) -> String:
 	if bd > 25.0:
 		rate = _walk_speed(head, target)
 		act = "walk"
-		task_text = "Working the edge: moving to the next open edge (%s)" % _dist_text(bd)
+		task_text = "%s: moving to the next %s edge (%s)" % [who, "dead" if track else "open", _dist_text(bd)]
 		o.paint_from = Vector3.INF
 	else:
-		rate = _cut_rate(head) * 2.5
-		task_text = "Working the edge: knocking down and scratching line   (%s/h)" % _dist_text(rate * 3600.0)
+		if track:
+			rate = _track_rate(head, target)
+			task_text = "Tracking dead edge: strung out into the black   (%s/h)" % _dist_text(rate * 3600.0)
+		else:
+			rate = _cut_rate(head) * 2.5
+			task_text = "Working the edge: knocking down and scratching line   (%s/h)" % _dist_text(rate * 3600.0)
 		if o.paint_from == Vector3.INF:
 			o.paint_from = head
 	var np := _toward(head, target, rate * dt)
@@ -355,11 +391,14 @@ func _work_edge(o: Dictionary, dt: float) -> String:
 	if act == "work":
 		var seg := Vector2(np.x - o.paint_from.x, np.z - o.paint_from.z).length()
 		if seg >= 8.0:
-			fire.paint_line(o.paint_from, np, HAND_LINE_KW)
-			line_m += seg
+			fire.paint_line(o.paint_from, np, TRACK_KW if track else HAND_LINE_KW)
+			if track:
+				track_m += seg
+			else:
+				line_m += seg
 			o.trail.append(np)
 			o.paint_from = np
-			fx.set_line("crew_cut_%d" % o.id, o.trail, "cut")
+			fx.set_line("crew_cut_%d" % o.id, o.trail, "tracked" if track else "cut")
 		if fire.t_now - o.out >= 10.0:
 			o.out = fire.t_now
 			fire.put_out(np, 2, ATTACK_KW)
@@ -367,6 +406,15 @@ func _work_edge(o: Dictionary, dt: float) -> String:
 				if mb.state == "ground":
 					fire.put_out(mb.pos, 1, ATTACK_KW)
 		if Vector2(target.x - np.x, target.z - np.z).length() < 6.0:
+			# reached it: make sure the spot itself is scratched / tracked, however short the move
+			fire.paint_line(o.paint_from, np, TRACK_KW if track else HAND_LINE_KW)
+			fire.put_out(np, 2, ATTACK_KW)
+			var sl := Vector2(np.x - o.paint_from.x, np.z - o.paint_from.z).length()
+			if track:
+				track_m += maxf(sl, data.cell)
+			else:
+				line_m += sl
+			o.paint_from = np
 			done.append([target, fire.t_now])
 			o.done_pts = done
 	head = np
@@ -377,10 +425,11 @@ func _finish(o: Dictionary) -> void:
 	fx.clear("crew_plan_%d" % o.id)
 	if o.kind == "cut" or o.kind == "attack":
 		_line_pts.append(o.pts)
-	elif o.kind == "edge" and o.trail.size() > 1:
+	elif (o.kind == "edge" or o.kind == "track_edge") and o.trail.size() > 1:
 		_line_pts.append(o.trail)
 	var what: String = {"move": "In position", "cut": "Line complete", "attack": "Direct attack section complete",
-		"burn": "Back burn lit", "edge": "No more open edge we can reach"}[o.kind]
+		"burn": "Back burn lit", "edge": "No more open edge we can reach", "track": "Dead edge tracked",
+		"track_edge": "No more dead edge to track" + (". The rest is live: it needs direct attack" if o.get("live_left", false) else "")}[o.kind]
 	message.emit("%s: %s%s." % [callsign, what, " (%s)" % _dist_text(o.len) if o.len > 1.0 and o.kind != "move" else ""], 0)
 	orders.pop_front()
 	if orders.is_empty():
@@ -472,6 +521,10 @@ func _walk_speed(a: Vector3, b: Vector3) -> float:
 		elif data.mask[i * 4 + 1] > 128:
 			terrain = 0.8
 	return maxf(kmh * terrain * (1.0 - 0.4 * _fat_avg()) / 3.6, 0.05)
+
+
+func _track_rate(p: Vector3, toward: Vector3) -> float:
+	return minf(_cut_rate(p) * TRACK_RATE, _walk_speed(p, toward) * 0.8)
 
 
 func _cut_rate(p: Vector3) -> float:
@@ -688,6 +741,18 @@ func _animate(delta: float, sim_dt: float) -> void:
 	var o: Dictionary = orders[0] if not orders.is_empty() else {}
 	var working: bool = not o.is_empty() and o.phase == "work" and o.kind != "move"
 	var burning: bool = not o.is_empty() and o.kind == "burn" and o.phase == "work"
+	var tracking: bool = working and (o.kind == "track" or o.kind == "track_edge")
+	var track_side := Vector3.ZERO
+	if tracking:
+		# across the direction of travel, pointing into the burnt ground
+		var tv := head - _trail_point(6.0)
+		tv.y = 0.0
+		if tv.length() < 0.5:
+			tv = Vector3(0, 0, 1)
+		track_side = Vector3(-tv.z, 0.0, tv.x).normalized()
+		var fc := _fire_centre()
+		if fc != Vector3.INF and track_side.dot(fc - head) < 0.0:
+			track_side = -track_side
 	var idle_pts := [Vector3(0, 0, 0), Vector3(2.5, 0, 1.5), Vector3(-2.5, 0, 1.8), Vector3(1.0, 0, 3.5), Vector3(-1.5, 0, -2.2), Vector3(3.2, 0, -1.4)]
 	for i in members.size():
 		var mb: Dictionary = members[i]
@@ -704,7 +769,10 @@ func _animate(delta: float, sim_dt: float) -> void:
 			node.rotation = Vector3(PI * 0.5, 0, 0)
 			continue
 		var target: Vector3
-		if o.is_empty() or (o.phase == "work" and o.len < 1.0 and o.kind != "edge"):
+		if tracking:
+			target = head + track_side * (i * TRACK_SPREAD)
+			target.y = data.height_at(target.x, target.z)
+		elif o.is_empty() or (o.phase == "work" and o.len < 1.0 and o.kind != "edge" and o.kind != "track_edge"):
 			target = head + idle_pts[i] * (3.0 if not o.is_empty() else 1.0)
 		else:
 			target = _trail_point(i * SPACING)

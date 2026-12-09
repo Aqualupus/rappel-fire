@@ -9,6 +9,7 @@ const TOOLS := {
 	"cut": ["L", "Cut line", "Rakehoe a control line along the path"],
 	"burn": ["B", "Back burn", "Light along the path, on the fire side, with drip torches"],
 	"attack": ["K", "Direct attack", "Click the fire edge: the crew works along the open edge from there, knocking down low flames. Or drag a path"],
+	"track": ["T", "Track dead edge", "Click a dead (amber) edge: the crew strings out into the black and tracks it, much faster than direct attack. Or drag a path. Not for live edge"],
 	"drop": ["X", "Bucket drops", "Click a spot or drag along an edge: the bucket heli cycles drops on it (one ~50 m load per run)"],
 }
 const LEVEL_COL := [Color(0.85, 0.9, 1.0), Color(1.0, 0.85, 0.35), Color(1.0, 0.35, 0.3)]
@@ -302,6 +303,7 @@ func _unhandled_key_input(e: InputEvent) -> void:
 		KEY_B: _pick_tool("burn")
 		KEY_K: _pick_tool("attack")
 		KEY_X: _pick_tool("drop")
+		KEY_T: _pick_tool("track")
 		KEY_H: main.crew.hold()
 		KEY_TAB: _focus_crew()
 		KEY_ESCAPE: _pick_tool("")
@@ -430,7 +432,7 @@ func _refresh_live() -> void:
 				main.crew.callsign, Crew.SIZE, int((Helicopter.SPINUP + 900.0) / 60.0), 32])
 			lines.append("%s (light helitack, %d L bucket) can come too: about %d min to the first drop, daylight only." % [
 				AirSupport.CALLSIGN, int(AirSupport.LOAD_L), int((AirSupport.SPINUP + 600.0) / 60.0)])
-			lines.append("Win: every burning edge inside your lines, held 30 min. Lose: a burnover, more than %d ha, or not contained by 22:00." % int(Incident.ESCAPE_HA.get(inc.rating, 40.0)))
+			lines.append("Win: the whole fire edge tracked (control line, direct attack or dead edge), held 30 min. Lose: a burnover, more than %d ha, or not contained by 22:00." % int(Incident.ESCAPE_HA.get(inc.rating, 40.0)))
 			lines.append("" if inc.insert_at != Vector3.INF else ">> Click the map to choose an insertion point.")
 			brief_lbl.text = "\n".join(lines)
 	if crew_panel.visible:
@@ -440,17 +442,18 @@ func _refresh_live() -> void:
 		match h.state:
 			"spinup": hs = "Helicopter starting up, over the fire in %d min" % int(h.eta / 60.0)
 			"outbound": hs = "Helicopter inbound, %d min" % int(h.eta / 60.0)
-			"hover", "rappel": hs = "Rappelling: %d of 6 down" % c.on_ground()
+			"hover", "rappel": hs = "Rappelling: %d of %d down" % [c.on_ground(), Crew.SIZE]
 		crew_lbl.text = "%s  ·  %s" % [c.callsign, hs if hs != "" else "%d on the ground" % c.on_ground()]
 		air_lbl.text = main.air.status_text()
 		air_btn.visible = not main.air.requested
 		ref_btn.disabled = not main.air.can_refuel_now()
 		task_lbl.text = c.task_text + ("   ·   %d more order(s) queued" % (c.orders.size() - 1) if c.orders.size() > 1 else "")
 		if inc.contained:
-			contain_lbl.text = "CONTAINED %d / %d min" % [int((f.t_now - inc.contained_since) / 60.0), int(Incident.HOLD / 60.0)]
+			contain_lbl.text = "EDGE TRACKED %d / %d min" % [int((f.t_now - inc.contained_since) / 60.0), int(Incident.HOLD / 60.0)]
 			contain_lbl.add_theme_color_override("font_color", Color(0.5, 1.0, 0.5))
 		elif st == "ground" or st == "inbound":
-			contain_lbl.text = "Open edge %s  ·  %.1f / %d ha" % [Crew._dist_text(inc.open_m), f.burnt_ha(), int(Incident.ESCAPE_HA.get(inc.rating, 40.0))]
+			contain_lbl.text = "Untracked edge %s (live %s, dead %s)  ·  %.1f / %d ha" % [Crew._dist_text(inc.open_m), Crew._dist_text(inc.open_m - inc.dead_m),
+				Crew._dist_text(inc.dead_m), f.burnt_ha(), int(Incident.ESCAPE_HA.get(inc.rating, 40.0))]
 			contain_lbl.add_theme_color_override("font_color", Color(1.0, 0.6, 0.45))
 		for i in Crew.SIZE:
 			var mb: Dictionary = c.members[i]
@@ -459,6 +462,6 @@ func _refresh_live() -> void:
 			bars[i].modulate = Color(0.5, 0.9, 0.5).lerp(Color(1.0, 0.3, 0.2), mb.fat)
 	if tool != "":
 		tip_lbl.text = "%s: %s. Drag on the ground%s.%s Esc: cancel." % [TOOLS[tool][1], TOOLS[tool][2],
-			" (or click a point)" if tool in ["move", "attack", "drop"] else "", "" if tool == "drop" else " Shift: add to queue."]
+			" (or click a point)" if tool in ["move", "attack", "drop", "track"] else "", "" if tool == "drop" else " Shift: add to queue."]
 	else:
 		tip_lbl.text = ""

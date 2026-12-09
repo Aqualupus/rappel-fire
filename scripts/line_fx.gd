@@ -12,6 +12,9 @@ const STYLES := {
 	"plan_attack": {"color": Color(1.0, 0.9, 0.25), "min_half": 0.5, "grow": 0.0014, "glow": 0.6, "dash": 40.0, "xray": 1.0},
 	"plan_drop": {"color": Color(0.35, 0.6, 1.0), "min_half": 2.0, "grow": 0.0020, "glow": 0.8, "dash": 50.0, "xray": 1.0},
 	"draft": {"color": Color(1.0, 1.0, 1.0), "min_half": 0.5, "grow": 0.0016, "glow": 0.8, "dash": 25.0, "xray": 1.0},
+	"dead_edge": {"color": Color(0.95, 0.75, 0.25), "min_half": 1.6, "grow": 0.0024, "glow": 0.5, "dash": 12.0, "xray": 1.0},
+	"plan_track": {"color": Color(0.6, 1.0, 0.55), "min_half": 0.5, "grow": 0.0014, "glow": 0.6, "dash": 40.0, "xray": 1.0},
+	"tracked": {"color": Color(0.55, 0.5, 0.42), "min_half": 0.8, "grow": 0.0010, "glow": 0.0, "dash": 6.0, "xray": 220.0},
 	"open_edge": {"color": Color(1.0, 0.1, 0.1), "min_half": 2.0, "grow": 0.0030, "glow": 1.2, "dash": 0.0, "xray": 1.0},
 }
 

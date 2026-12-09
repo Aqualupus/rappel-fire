@@ -11,6 +11,7 @@ const NEAR_END := 520.0      # full meshes up to here (tile-centre distance)
 const FAR_END := 3200.0      # card trees up to here
 const KEEP := FAR_END + 400.0
 const BUILD_BUDGET_MS := 5.0
+const SHADOW_END := 420.0     # only tiles this close (centre to camera) cast tree shadows
 const MAX_ALT := 3500.0      # above this the sand-table view needs no trees
 
 enum { ASH, STRINGY, WHITEGUM, SNOWGUM, FERN, SHRUB, STAG }  # same order as TreeBuilder
@@ -49,6 +50,8 @@ var tiles := {}               # Vector2i -> Node3D
 var focus := Vector3.ZERO
 var cam_alt := 0.0
 var trees_total := 0
+var cam_xz := Vector2.ZERO
+var _shadow_at := Vector2(-1e9, -1e9)
 
 
 func setup(d: TerrainData) -> void:
@@ -94,7 +97,20 @@ func setup(d: TerrainData) -> void:
 	print("TreeField: meshes + impostors built in %d ms" % (Time.get_ticks_msec() - t0))
 
 
+func _set_shadows(node: Node3D, on: bool) -> void:
+	if node.get_meta("shadow", false) == on:
+		return
+	node.set_meta("shadow", on)
+	for mi: MultiMeshInstance3D in node.get_meta("casters"):
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if on else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
 func update_view(cam_pos: Vector3, ground_focus: Vector3) -> void:
+	cam_xz = Vector2(cam_pos.x, cam_pos.z)
+	if cam_xz.distance_to(_shadow_at) > 30.0:
+		_shadow_at = cam_xz
+		for key in tiles:
+			_set_shadows(tiles[key], _tile_centre(key).distance_to(cam_xz) <= SHADOW_END)
 	focus = Vector3(cam_pos.x, 0, cam_pos.z).lerp(ground_focus, 0.3)
 	cam_alt = cam_pos.y - data.height_at(cam_pos.x, cam_pos.z)
 	visible = cam_alt < MAX_ALT
@@ -162,6 +178,7 @@ func _build_tile(k: Vector2i) -> void:
 	var origin := Vector3(k.x * TILE, 0, k.y * TILE)
 	node.position = origin
 	var buf := {}   # arch -> PackedFloat32Array (12 transform + 4 custom per tree)
+	var casters: Array = []
 	var cells := int(TILE / data.cell)
 	var cx0 := k.x * cells
 	var cy0 := k.y * cells
@@ -246,7 +263,9 @@ func _build_tile(k: Vector2i) -> void:
 		near.multimesh = _mm(near_mesh[arch][key % 8], arr)
 		# the shader does the per-tree switch; node ranges only drop far-off tiles
 		near.visibility_range_end = (300.0 if small else NEAR_END + 120.0) + TILE
-		near.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if small else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		near.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if not small:
+			casters.append(near)
 		node.add_child(near)
 		if far_mesh.has(arch):
 			if not far_bufs.has(arch):
@@ -260,6 +279,8 @@ func _build_tile(k: Vector2i) -> void:
 		far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		node.add_child(far)
 	node.set_meta("n", n)
+	node.set_meta("casters", casters)
+	_set_shadows(node, _tile_centre(k).distance_to(Vector2(cam_xz.x, cam_xz.y)) <= SHADOW_END)
 	trees_total += n
 	add_child(node)
 	tiles[k] = node

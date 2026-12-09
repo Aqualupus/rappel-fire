@@ -40,6 +40,18 @@ func setup(m: Node) -> void:
 	smoke_mat.set_shader_parameter("points", smoke_tex)
 	smoke = _particles(9000, 60.0, smoke_mat, "res://shaders/smoke.gdshader", Vector2(1, 1), aabb)
 	smoke_draw = (smoke.draw_pass_1 as QuadMesh).material
+	var nt := NoiseTexture2D.new()
+	nt.width = 256
+	nt.height = 256
+	nt.seamless = true
+	nt.generate_mipmaps = true
+	var fn := FastNoiseLite.new()
+	fn.noise_type = FastNoiseLite.TYPE_VALUE_CUBIC
+	fn.frequency = 8.0 / 256.0
+	fn.fractal_octaves = 4
+	fn.fractal_lacunarity = 2.1
+	nt.noise = fn
+	smoke_draw.set_shader_parameter("noise_tex", nt)
 	sim.stats_updated.connect(_refresh)
 
 
