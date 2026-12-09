@@ -16,7 +16,8 @@
 // Arrival time is relaxed over a 16-neighbour stencil (8 + knight moves).
 //
 // modes: 0 spread, 1 stats, 2 coarse grid + embers, 3 ignite disc, 4 reset,
-//        5 paint control line, 6 put out disc, 7 crew safety query, 8 area status
+//        5 paint control line, 6 put out disc, 7 crew safety query, 8 area status,
+//        9 water drop (knocks down flames, wets fuel; wet fuel slows spread until it dries)
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
@@ -32,6 +33,7 @@ layout(set = 0, binding = 8, r8) uniform restrict image2D line_img;       // con
 layout(set = 0, binding = 9, r32f) uniform restrict image2D origin_img;   // when the fire run reaching this cell was lit
 layout(set = 0, binding = 10, std430) restrict readonly buffer Query { vec4 qpos[]; };  // crew cells (x, y, 0, 0)
 layout(set = 0, binding = 11, std430) restrict writeonly buffer Area { uint area[]; };   // mode 8 output, 1 per cell
+layout(set = 0, binding = 12, rg32f) uniform restrict image2D wet_img;    // water on the fuel: L/m2 at drop time, drop time
 
 layout(push_constant, std430) uniform PC {
 	int mode; int ox; int oy; int w; int h; int p0; int step; int flags;
@@ -49,6 +51,7 @@ const uint QUERY_AT = HEADER + FRONT_CAP * 2u + PLUME_CAP * 2u;   // 4 uints per
 const uint QUERY_CAP = 16u;
 const float LINE_I = 5000.0;
 const int OUT = 8;
+const float WET_DRY = 0.0004;   // L/m2 evaporating per s: the middle of a drop (~1.25 L/m2) dries in ~50 min
 const float NEVER = 1e9;
 const float LOG_I = 11.5129; // ln(100001)
 
@@ -72,6 +75,7 @@ bool inside(ivec2 c, ivec2 sz) { return c.x >= 0 && c.y >= 0 && c.x < sz.x && c.
 bool burnable(vec4 f) { return f.a > 0.5 / 255.0 && f.r > 0.5 / 255.0; }
 float line_at(ivec2 c) { return imageLoad(line_img, c).r * LINE_I; }
 int flags_at(ivec2 c) { return int(imageLoad(info_img, c).a * 255.0 + 0.5); }
+float wet_at(ivec2 c) { vec2 w = imageLoad(wet_img, c).rg; return max(w.r - (pc.t_now - w.g) * ((pc.flags & 2) != 0 ? 0.0 : WET_DRY), 0.0); }   // flag 2: never dries (testing)
 float accel(float age, bool grass) { return 1.0 - 0.8 * exp(-max(age, 0.0) / (grass ? 300.0 : 900.0)); }
 int code_of(vec4 f) { return int(f.a * 255.0 + 0.5); }
 
@@ -173,11 +177,13 @@ void spread(ivec2 c) {
 	float e = sqrt(max(1.0 - 1.0 / (hd.lb * hd.lb), 0.0));
 	vec2 wt = vec2(pc.wtx, pc.wtz);
 	float hold = line_at(c);
+	float wet_c = wet_at(c);   // wet fuel: ~1.5 L/m2 cuts spread to a few %
 	float best = NEVER, best_r = 0.0, best_o = 0.0;
 	for (int k = 0; k < 16; k++) {
 		ivec2 o = OFS[k];
 		ivec2 n = c - o;
 		if (!inside(n, sz)) continue;
+		float wet_p = wet_c;
 		float Tn = imageLoad(t_img, n).r;
 		if (Tn > pc.t_now) continue;
 		if (k >= 4) {
@@ -187,6 +193,8 @@ void spread(ivec2 c) {
 			else if (abs(o.x) == 2) { a = -ivec2(sign(o.x), o.y); b = -ivec2(sign(o.x), 0); }
 			else { a = -ivec2(o.x, sign(o.y)); b = -ivec2(0, sign(o.y)); }
 			if (!nb[(a.y + 1) * 3 + a.x + 1] && !nb[(b.y + 1) * 3 + b.x + 1]) continue;
+			// a long step can't jump a wet strip: it is slowed by the drier of the two cells it passes
+			wet_p = max(wet_c, min(wet_at(c + a), wet_at(c + b)));
 		}
 		// a burnt-out cell stops feeding its neighbours after a while (grass quickly, forest logs smoulder)
 		vec4 ninf = imageLoad(info_img, n);
@@ -202,7 +210,7 @@ void spread(ivec2 c) {
 		// each stencil direction stands for its ~26 degree sector: take the best rate in it,
 		// otherwise a narrow wind-driven ellipse falls between directions and the head stalls
 		float ang = max(acos(clamp(dot(dir, wt), -1.0, 1.0)) - 0.232, 0.0);
-		float r = hd.ros * (1.0 - e) / (1.0 - e * cos(ang)) * accel(Tn - org, hd.grass);
+		float r = hd.ros * (1.0 - e) / (1.0 - e * cos(ang)) * accel(Tn - org, hd.grass) * exp(-2.0 * wet_p);
 		// slope over ~30 m (one cell beyond each end) so 10 m gully noise doesn't dominate
 		ivec2 mxs = sz - 1;
 		float s = degrees(atan((imageLoad(h_img, clamp(c + o, ivec2(0), mxs)).r
@@ -321,7 +329,7 @@ void coarse_pass(ivec2 cc) {
 			if (!burnable(lf)) continue;
 			if (imageLoad(t_img, lc).r <= pc.t_now) continue;
 			Head hd = head_fire(lc, lf);
-			if (rnd(s) >= hd.ign) continue;
+			if (rnd(s) >= hd.ign * exp(-3.0 * wet_at(lc))) continue;
 			if (line_at(lc) > 0.0 && rnd(s) < 0.7) continue;   // bare mineral earth rarely catches
 			imageStore(t_img, lc, vec4(pc.t_now));
 			imageStore(origin_img, lc, vec4(pc.t_now));
@@ -372,6 +380,29 @@ void put_out(ivec2 c) {
 	bool flaming = pc.t_now - T < ((fl & 1) != 0 ? 25.0 : 120.0);
 	if (flaming && exp(inf.r * LOG_I) - 1.0 > pc.temp) return;
 	imageStore(info_img, c, vec4(inf.rgb, float(fl | OUT) / 255.0));
+}
+
+// mode 9: a bucket drop along a-b. floats: t_now, spot_dt=ax, u10=ay, wtx=bx, wtz=by (cells),
+// temp = half width (cells), dew = mean L/m2, df = intensity (kW/m) a full drop knocks down
+void water_drop(ivec2 c) {
+	vec2 a = vec2(pc.spot_dt, pc.u10), b = vec2(pc.wtx, pc.wtz);
+	vec2 p = vec2(c) + 0.5;
+	vec2 ab = b - a;
+	float k = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+	float d = length(p - (a + ab * k)) / max(pc.temp, 1.5);
+	if (d > 1.0) return;
+	// heavier in the middle of the pattern and the first part of the run
+	float amt = pc.dew * 1.25 * (1.0 - 0.5 * d * d) * mix(1.1, 0.9, k);
+	imageStore(wet_img, c, vec4(wet_at(c) + amt, pc.t_now, 0.0, 0.0));
+	float T = imageLoad(t_img, c).r;
+	if (T > pc.t_now) return;
+	vec4 inf = imageLoad(info_img, c);
+	int fl = int(inf.a * 255.0 + 0.5);
+	if ((fl & OUT) != 0) return;
+	bool flaming = pc.t_now - T < ((fl & 1) != 0 ? 25.0 : 120.0);
+	float I = exp(inf.r * LOG_I) - 1.0;
+	if ((flaming && I <= pc.df * min(amt / 1.0, 1.5)) || (!flaming && amt > 0.6))
+		imageStore(info_img, c, vec4(inf.rgb, float(fl | OUT) / 255.0));
 }
 
 // mode 7: for each crew member, the nearest flaming cell within 8 cells and the hottest within 1 cell
@@ -433,9 +464,11 @@ void main() {
 	else if (pc.mode == 4) {
 		imageStore(t_img, c, vec4(NEVER)); imageStore(info_img, c, vec4(0.0));
 		imageStore(origin_img, c, vec4(0.0));
+		imageStore(wet_img, c, vec4(0.0));
 		if (pc.p0 == 1) imageStore(line_img, c, vec4(0.0));
 	}
 	else if (pc.mode == 5) paint_line(c);
 	else if (pc.mode == 6) put_out(c);
 	else if (pc.mode == 8) area_status(c, gid);
+	else if (pc.mode == 9) water_drop(c);
 }

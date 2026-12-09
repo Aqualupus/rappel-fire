@@ -9,6 +9,7 @@ const TOOLS := {
 	"cut": ["L", "Cut line", "Rakehoe a control line along the path"],
 	"burn": ["B", "Back burn", "Light along the path, on the fire side, with drip torches"],
 	"attack": ["K", "Direct attack", "Click the fire edge: the crew works along the open edge from there, knocking down low flames. Or drag a path"],
+	"drop": ["X", "Bucket drops", "Click a spot or drag along an edge: the bucket heli cycles drops on it (one ~50 m load per run)"],
 }
 const LEVEL_COL := [Color(0.85, 0.9, 1.0), Color(1.0, 0.85, 0.35), Color(1.0, 0.35, 0.3)]
 
@@ -27,6 +28,9 @@ var crew_panel: PanelContainer
 var crew_lbl: Label
 var task_lbl: Label
 var contain_lbl: Label
+var air_lbl: Label
+var air_chk: CheckBox
+var air_btn: Button
 var bars: Array[ProgressBar] = []
 var names: Array[Label] = []
 var tool_btns := {}
@@ -73,6 +77,12 @@ func setup(m: Node) -> void:
 	dispatch_btn.focus_mode = Control.FOCUS_NONE
 	dispatch_btn.pressed.connect(func(): inc.dispatch())
 	br.add_child(dispatch_btn)
+	air_chk = CheckBox.new()
+	air_chk.text = "Request %s with the crew" % AirSupport.CALLSIGN
+	air_chk.button_pressed = true
+	air_chk.focus_mode = Control.FOCUS_NONE
+	air_chk.toggled.connect(func(on: bool): inc.air_on_dispatch = on)
+	br.add_child(air_chk)
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	br.add_child(sp)
@@ -96,7 +106,7 @@ func setup(m: Node) -> void:
 	crew_panel.anchor_bottom = 1.0
 	crew_panel.offset_left = -560
 	crew_panel.offset_right = 170
-	crew_panel.offset_top = -210
+	crew_panel.offset_top = -240
 	crew_panel.offset_bottom = -80
 	var cv := VBoxContainer.new()
 	crew_panel.add_child(cv)
@@ -114,6 +124,23 @@ func setup(m: Node) -> void:
 	task_lbl = Label.new()
 	_style(task_lbl, 14)
 	cv.add_child(task_lbl)
+	var arow := HBoxContainer.new()
+	cv.add_child(arow)
+	air_lbl = Label.new()
+	_style(air_lbl, 13, Color(0.6, 0.8, 1.0))
+	air_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	arow.add_child(air_lbl)
+	air_btn = Button.new()
+	air_btn.text = "Request heli"
+	air_btn.focus_mode = Control.FOCUS_NONE
+	air_btn.pressed.connect(func(): main.air.request(); _refresh_live())
+	arow.add_child(air_btn)
+	var rel := Button.new()
+	rel.text = "Release drops"
+	rel.tooltip_text = "Stop the bucket heli's current tasking (it holds near the fire)"
+	rel.focus_mode = Control.FOCUS_NONE
+	rel.pressed.connect(func(): if main.air.requested: main.air.release())
+	arow.add_child(rel)
 	var mrow := HBoxContainer.new()
 	mrow.add_theme_constant_override("separation", 10)
 	cv.add_child(mrow)
@@ -159,7 +186,7 @@ func setup(m: Node) -> void:
 	tip_lbl.anchor_top = 1.0
 	tip_lbl.anchor_bottom = 1.0
 	tip_lbl.offset_left = -560
-	tip_lbl.offset_top = -238
+	tip_lbl.offset_top = -268
 	_style(tip_lbl, 14, Color(1.0, 1.0, 0.75))
 	root.add_child(tip_lbl)
 
@@ -267,6 +294,7 @@ func _unhandled_key_input(e: InputEvent) -> void:
 		KEY_L: _pick_tool("cut")
 		KEY_B: _pick_tool("burn")
 		KEY_K: _pick_tool("attack")
+		KEY_X: _pick_tool("drop")
 		KEY_H: main.crew.hold()
 		KEY_TAB: _focus_crew()
 		KEY_ESCAPE: _pick_tool("")
@@ -323,6 +351,9 @@ func _issue() -> void:
 		return
 	if pts.size() < 2 and (tool == "cut" or tool == "burn"):
 		inc._say("Drag along the ground to draw the line.", 1)
+		return
+	if tool == "drop":
+		main.air.task(_simplify(pts))
 		return
 	main.crew.order(tool, _simplify(pts), _queue)
 
@@ -389,6 +420,8 @@ func _refresh_live() -> void:
 				w.temp, w.rh, Weather.compass(w.dir), w.wind, w.ffdi, Weather.rating(w.ffdi)[0], main.weather.forecast(f.t_now)])
 			lines.append("%s (6, rappel) on standby. Fly-in: about %d min after dispatch. Rappel needs ground under %d°, 120 m - 4 km from the fire." % [
 				main.crew.callsign, int((Helicopter.SPINUP + 900.0) / 60.0), 32])
+			lines.append("%s (medium helicopter, %d L bucket) can come too: about %d min to the first drop, daylight only." % [
+				AirSupport.CALLSIGN, int(AirSupport.LOAD_L), int((AirSupport.SPINUP + 600.0) / 60.0)])
 			lines.append("Win: every burning edge inside your lines, held 30 min. Lose: a burnover, more than %d ha, or not contained by 22:00." % int(Incident.ESCAPE_HA.get(inc.rating, 40.0)))
 			lines.append("" if inc.insert_at != Vector3.INF else ">> Click the map to choose an insertion point.")
 			brief_lbl.text = "\n".join(lines)
@@ -401,6 +434,8 @@ func _refresh_live() -> void:
 			"outbound": hs = "Helicopter inbound, %d min" % int(h.eta / 60.0)
 			"hover", "rappel": hs = "Rappelling: %d of 6 down" % c.on_ground()
 		crew_lbl.text = "%s  ·  %s" % [c.callsign, hs if hs != "" else "%d on the ground" % c.on_ground()]
+		air_lbl.text = main.air.status_text()
+		air_btn.visible = not main.air.requested
 		task_lbl.text = c.task_text + ("   ·   %d more order(s) queued" % (c.orders.size() - 1) if c.orders.size() > 1 else "")
 		if inc.contained:
 			contain_lbl.text = "CONTAINED %d / %d min" % [int((f.t_now - inc.contained_since) / 60.0), int(Incident.HOLD / 60.0)]
@@ -414,7 +449,7 @@ func _refresh_live() -> void:
 			bars[i].value = mb.fat * 100.0
 			bars[i].modulate = Color(0.5, 0.9, 0.5).lerp(Color(1.0, 0.3, 0.2), mb.fat)
 	if tool != "":
-		tip_lbl.text = "%s: %s. Drag on the ground%s. Shift: add to queue. Esc: cancel." % [TOOLS[tool][1], TOOLS[tool][2],
-			" (or click a point)" if tool == "move" or tool == "attack" else ""]
+		tip_lbl.text = "%s: %s. Drag on the ground%s.%s Esc: cancel." % [TOOLS[tool][1], TOOLS[tool][2],
+			" (or click a point)" if tool in ["move", "attack", "drop"] else "", "" if tool == "drop" else " Shift: add to queue."]
 	else:
 		tip_lbl.text = ""

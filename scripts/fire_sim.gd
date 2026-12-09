@@ -43,9 +43,11 @@ var _line: RID
 var _origin: RID
 var _query: RID
 var _area: RID
+var _wet: RID
 var tex_t := Texture2DRD.new()
 var tex_info := Texture2DRD.new()
 var tex_coarse := Texture2DRD.new()
+var tex_wet := Texture2DRD.new()
 var W := 0
 var H := 0
 var CW := 0
@@ -83,7 +85,7 @@ var front := PackedInt32Array()   # pairs: x | y<<16, flame*10 | (I/10)<<16
 var plumes := PackedInt32Array()  # pairs: cx | cy<<16, sum(I)/100
 var read_time := 0.0              # sim time the arrays belong to
 var first_ignition := -1.0
-var debug_flags := 0              # 1 = ignore slope
+var debug_flags := 0              # 1 = ignore slope, 2 = water never dries
 var crew_q: Array = []            # per queried crew member: {near (m), hot (kW/m), burnt, burning}
 
 
@@ -103,6 +105,8 @@ func setup(d: TerrainData, wx: Weather) -> void:
 	tex_t.texture_rd_rid = _t
 	tex_info.texture_rd_rid = _info
 	tex_coarse.texture_rd_rid = _coarse_img
+	tex_wet.texture_rd_rid = _wet
+	RenderingServer.global_shader_parameter_set("fire_wet", tex_wet)
 	RenderingServer.global_shader_parameter_set("fire_t", tex_t)
 	RenderingServer.global_shader_parameter_set("fire_info", tex_info)
 	RenderingServer.global_shader_parameter_set("fire_coarse", tex_coarse)
@@ -124,9 +128,9 @@ func _exit_tree() -> void:
 	RenderingServer.global_shader_parameter_set("fire_on", false)
 	if rd == null or not _uset.is_valid():
 		return
-	for t in [tex_t, tex_info, tex_coarse]:
+	for t in [tex_t, tex_info, tex_coarse, tex_wet]:
 		t.texture_rd_rid = RID()
-	for r in [_uset, _pipeline, _shader, _t, _info, _fuel, _h, _coarse_img, _lut, _coarse, _stats, _line, _origin, _query, _area]:
+	for r in [_uset, _pipeline, _shader, _t, _info, _fuel, _h, _coarse_img, _lut, _coarse, _stats, _line, _origin, _query, _area, _wet]:
 		if r.is_valid():
 			rd.free_rid(r)
 
@@ -153,6 +157,9 @@ func _init_gpu() -> void:
 	z1.resize(W * H)
 	_line = _tex(W, H, RenderingDevice.DATA_FORMAT_R8_UNORM, usage, z1)
 	_origin = _tex(W, H, RenderingDevice.DATA_FORMAT_R32_SFLOAT, usage, zero)
+	var z8 := PackedByteArray()
+	z8.resize(W * H * 8)
+	_wet = _tex(W, H, RenderingDevice.DATA_FORMAT_R32G32_SFLOAT, usage, z8)
 	_query = rd.storage_buffer_create(QUERY_CAP * 16)
 	_area = rd.storage_buffer_create(AREA_MAX * AREA_MAX * 4)
 
@@ -167,7 +174,7 @@ func _init_gpu() -> void:
 	_stats = rd.storage_buffer_create(STATS_N * 4)
 
 	var us: Array[RDUniform] = []
-	for pair in [[0, _t], [1, _info], [2, _fuel], [3, _h], [7, _coarse_img], [8, _line], [9, _origin]]:
+	for pair in [[0, _t], [1, _info], [2, _fuel], [3, _h], [7, _coarse_img], [8, _line], [9, _origin], [12, _wet]]:
 		var u := RDUniform.new()
 		u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
 		u.binding = pair[0]
@@ -224,6 +231,24 @@ func paint_line(a: Vector3, b: Vector3, hold_kw: float, half_width_m := 7.5) -> 
 	var fl := PackedFloat32Array([ca.x, ca.y, cb.x, cb.y, hw, hold_kw])
 	fl.resize(16)
 	_ops.append([5, r, 0, fl])
+
+
+func water_drop(a: Vector3, b: Vector3, half_width_m: float, litres_m2: float, knock_kw: float) -> void:
+	## A bucket or tank drop laid from a to b: knocks down flames up to knock_kw
+	## (for a full drop) and wets the fuel, which slows spread until it dries.
+	var ca := Vector2(a.x, a.z) / data.cell
+	var cb := Vector2(b.x, b.z) / data.cell
+	var hw := half_width_m / data.cell
+	var r := Rect2i(Vector2i(floori(minf(ca.x, cb.x) - hw - 1), floori(minf(ca.y, cb.y) - hw - 1)), Vector2i.ZERO)
+	r.end = Vector2i(ceili(maxf(ca.x, cb.x) + hw + 1), ceili(maxf(ca.y, cb.y) + hw + 1))
+	r = r.intersection(Rect2i(0, 0, W, H))
+	if r.size.x <= 0 or r.size.y <= 0:
+		return
+	var fl := PackedFloat32Array([t_now, ca.x, ca.y, cb.x, cb.y, hw, litres_m2, knock_kw])
+	fl.resize(16)
+	_ops.append([9, r, 0, fl])
+	if not active:
+		_last_sim_read = t_now
 
 
 func put_out(p: Vector3, radius_cells: int, limit_kw: float) -> void:
@@ -299,6 +324,8 @@ func _process(delta: float) -> void:
 	var sim_dt := delta * speed()
 	var steps := 1
 	var step_dt := sim_dt
+	if turbo_to > t_now and turbo_to - t_now < 0.05:
+		t_now = turbo_to   # float rounding can leave a sliver the steps below never close
 	if turbo_to > t_now:
 		steps = 40
 		step_dt = minf(4.0, (turbo_to - t_now) / steps)
@@ -385,7 +412,7 @@ func _gpu(jobs: Array, region: Rect2i, ign: Array, do_reset: bool, read: bool, s
 	for op in ops:
 		var r: Rect2i = op[1]
 		var fl: PackedFloat32Array = op[3]
-		if op[0] == 6:
+		if op[0] == 6 or op[0] == 9:
 			fl = fl.duplicate()
 			fl[0] = first[0]
 		_push(cl, op[0], r, op[2], fl)
@@ -542,12 +569,13 @@ func predict(c: Vector2i) -> Dictionary:
 func debug_png(path: String) -> void:
 	## Arrival-time map of the fire's box: hourly bands, black hour lines, flames white.
 	var got := []
-	RenderingServer.call_on_render_thread(func(): got.append(rd.texture_get_data(_t, 0)); got.append(rd.texture_get_data(_info, 0)))
+	RenderingServer.call_on_render_thread(func(): got.append(rd.texture_get_data(_t, 0)); got.append(rd.texture_get_data(_info, 0)); got.append(rd.texture_get_data(_wet, 0)))
 	await RenderingServer.frame_post_draw
-	if got.size() < 2:
+	if got.size() < 3:
 		return
 	var tt: PackedFloat32Array = got[0].to_float32_array()
 	var inf: PackedByteArray = got[1]
+	var wet: PackedFloat32Array = got[2].to_float32_array()
 	var b := _box.grow(40).intersection(Rect2i(0, 0, W, H))
 	var img := Image.create(b.size.x, b.size.y, false, Image.FORMAT_RGB8)
 	var t0 := first_ignition
@@ -569,6 +597,9 @@ func debug_png(path: String) -> void:
 					col = Color(0, 0, 0)
 				if t_now - t < 120.0:
 					col = Color(1, 1, 1)
+			var wl := wet[i * 2] - (t_now - wet[i * 2 + 1]) * (0.0 if debug_flags & 2 else 0.0004)
+			if wl > 0.05:
+				col = col.lerp(Color(0.1, 0.45, 1.0), clampf(0.3 + wl * 0.4, 0.0, 0.85))
 				if inf[i * 4 + 3] & 2:
 					col = Color(1, 0, 1)
 			img.set_pixel(x, y, col)

@@ -77,6 +77,7 @@ func reset() -> void:
 	task_text = "Standing by at base"
 	for mb in members:
 		mb.state = "base"
+		_set_ghost(mb.node, _mats.ghost_lead if mb.role == ROLES[0] else _mats.ghost)
 		mb.fat = 0.0
 		mb.pos = Vector3.INF
 		mb.node.visible = false
@@ -427,6 +428,7 @@ func _check_safety() -> void:
 		var safe_black: bool = q.burnt and not q.burning
 		if (q.burning and q.hot > 800.0) or (q.near <= 10.0 and q.hot > 3000.0 and not safe_black):
 			mb.state = "injured"
+			_set_ghost(mb.node, _mats.ghost_hurt)
 			message.emit("BURNOVER: %s (%s) has been caught by the fire." % [mb.name, mb.role], 2)
 			injured.emit(mb.name)
 			continue
@@ -585,6 +587,17 @@ func _make_mats() -> void:
 	f.emission = Color(1.0, 0.5, 0.1)
 	f.emission_energy_multiplier = 3.0
 	_mats.flame = f
+	# ghost silhouettes where trees or terrain hide someone
+	var g := ShaderMaterial.new()
+	g.shader = load("res://shaders/ghost.gdshader")
+	g.render_priority = 2
+	_mats.ghost = g
+	var gl := g.duplicate()
+	gl.set_shader_parameter("color", Color(1.0, 1.0, 1.0, 0.6))
+	_mats.ghost_lead = gl
+	var gh := g.duplicate()
+	gh.set_shader_parameter("color", Color(1.0, 0.25, 0.2, 0.7))
+	_mats.ghost_hurt = gh
 
 
 func _part(parent: Node3D, mesh: Mesh, mat: String, pos: Vector3, rot := Vector3.ZERO) -> MeshInstance3D:
@@ -593,6 +606,8 @@ func _part(parent: Node3D, mesh: Mesh, mat: String, pos: Vector3, rot := Vector3
 	mi.material_override = _mats[mat]
 	mi.position = pos
 	mi.rotation = rot
+	if mat != "flame":
+		mi.material_overlay = _mats.ghost
 	parent.add_child(mi)
 	return mi
 
@@ -652,11 +667,20 @@ func _make_member(i: int) -> Node3D:
 	fm.radius = 0.07
 	fm.height = 0.2
 	var flame := _part(torch, fm, "flame", Vector3(0, -0.2, -0.25))
+	if i == 0:
+		_set_ghost(root, _mats.ghost_lead)
 	root.set_meta("legs", legs)
 	root.set_meta("arm", arm)
 	root.set_meta("torch", torch)
 	root.set_meta("flame", flame)
 	return root
+
+
+func _set_ghost(n: Node, m: Material) -> void:
+	for c in n.get_children():
+		if c is MeshInstance3D and c.material_overlay != null:
+			c.material_overlay = m
+		_set_ghost(c, m)
 
 
 func _animate(delta: float, sim_dt: float) -> void:

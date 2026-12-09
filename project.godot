@@ -50,6 +50,10 @@ daylight={
 "type": "float",
 "value": 1.0
 }
+fire_wet={
+"type": "sampler2D",
+"value": ""
+}
 fire_map={
 "type": "vec4",
 "value": Vector4(10, 2484, 2497, 20)

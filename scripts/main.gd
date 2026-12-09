@@ -17,6 +17,9 @@ extends Node3D
 ##   --autoplay=R             test: insert the crew upwind and cut a ring of radius R m around the fire
 ##   --automode=attack        ...or direct-attack a ring hugging the fire edge (edge: work the open edge; burn: back burn)
 ##   --camcrew=dist,yaw,pitch aim the camera at the crew before the shot
+##   --autoair / --noair      test: task the bucket heli onto the head every 10 min / don't send it
+##   --camair=dist,yaw,pitch  chase view of the bucket heli on its next drop run (--airstate=dip for the dip)
+##   --wetline=x1,z1,x2,z2[;...] or head   lay bucket loads along these lines (--wetat=H hours in; --nodry: never dries)
 
 var data: TerrainData
 var terrain: Terrain
@@ -29,6 +32,7 @@ var fx: FireFx
 var line_fx: LineFx
 var crew: Crew
 var heli: Helicopter
+var air: AirSupport
 var incident: Incident
 var cmd: CommandUi
 var _auto_r := 0.0
@@ -83,6 +87,9 @@ func _ready() -> void:
 	heli = Helicopter.new()
 	add_child(heli)
 	heli.setup(self)
+	air = AirSupport.new()
+	add_child(air)
+	air.setup(self)
 	incident = Incident.new()
 	add_child(incident)
 	incident.setup(self)
@@ -107,12 +114,33 @@ func _ready() -> void:
 	_on_cam_moved()
 	if args.has("flat"):
 		fire.debug_flags |= 1
+	if args.has("nodry"):
+		fire.debug_flags |= 2
 	if args.has("fire"):
 		for pt in str(args.fire).split(";"):
 			var v: PackedFloat64Array = pt.split_floats(",")
 			fire.ignite_at(Vector3(v[0], 0, v[1]))
+	if args.has("wetline") and not args.has("wetat"):
+		_wet_line()
 	if args.has("shot"):
 		_shoot(args.shot)
+
+
+func _wet_line() -> void:
+	for part in str(args.wetline).split(";"):
+		# test: a line of bucket loads (x1,z1,x2,z2[;...]), as Firebird would lay them
+		var v: PackedFloat64Array = part.split_floats(",")
+		var a := Vector3(v[0], 0, v[1]) if v.size() >= 4 else Vector3.ZERO
+		var b := Vector3(v[2], 0, v[3]) if v.size() >= 4 else Vector3.ZERO
+		if str(args.wetline) == "head":
+			var hl := _head_line()
+			a = hl[0]
+			b = hl[1]
+			print("wet line on the head ", a, " ", b)
+		var n := maxi(int(a.distance_to(b) / AirSupport.DROP_LEN), 1)
+		for i in n:
+			fire.water_drop(a.lerp(b, float(i) / n), a.lerp(b, float(i + 1) / n), AirSupport.DROP_HALF,
+				AirSupport.LOAD_L / (AirSupport.DROP_LEN * AirSupport.DROP_HALF * 2.0), AirSupport.KNOCK_KW)
 
 
 func _parse_args() -> void:
@@ -183,6 +211,9 @@ func _process(_dt: float) -> void:
 		_update_sun(fire.w.hour)
 	if _auto_r > 0.0 and incident.state == "ground" and crew.on_ground() == Crew.SIZE:
 		_auto_ring()
+	if incident and args.has("autoair") and incident.state == "ground" and fire.t_now >= _auto_air_t:
+		_auto_air_t = fire.t_now + 600.0
+		_auto_air()
 
 
 func _autoplay_start() -> void:
@@ -196,9 +227,36 @@ func _autoplay_start() -> void:
 		var p := incident.site + Vector3(sin(a), 0, -cos(a)) * (float(args.autoplay) + 80.0)
 		if incident.set_insertion(p) == "":
 			break
+	incident.air_on_dispatch = not args.has("noair")
 	incident.dispatch()
 	_auto_r = float(args.autoplay)
 
+
+var _auto_air_t := 0.0
+
+
+func _auto_air() -> void:
+	## Test: drop along the head, a line across the downwind edge of the fire box.
+	air.task(PackedVector3Array(_head_line()))
+
+
+func _head_line() -> Array:
+	## Test: a ~120 m line across the head of the fire, just outside it.
+	var c := (Vector2(fire._box.get_center()) + Vector2(0.5, 0.5)) * data.cell
+	# the head: the open edge furthest from where it started
+	var hot := c
+	var best := -1.0
+	var o := Vector2(incident.site.x, incident.site.z) if incident.site != Vector3.INF else c
+	for p in incident.open_pts:
+		var d := Vector2(p.x, p.z).distance_to(o)
+		if d > best:
+			best = d
+			hot = Vector2(p.x, p.z)
+	c = o
+	var dn := (hot - c).normalized() if hot.distance_to(c) > 1.0 else Vector2(0, 1)
+	var hp := hot + dn * 12.0
+	var side := Vector2(-dn.y, dn.x) * 60.0
+	return [Vector3(hp.x - side.x, 0, hp.y - side.y), Vector3(hp.x + side.x, 0, hp.y + side.y)]
 
 func _auto_ring() -> void:
 	_auto_r_go()
@@ -292,6 +350,12 @@ func _shoot(path: String) -> void:
 	print("trees: ", trees.trees_total, " in ", trees.tiles.size(), " tiles")
 	if args.has("autoplay"):
 		await _autoplay_start()
+	if args.has("wetat"):
+		fire.turbo_to = fire.t_now + float(args.wetat) * 3600.0
+		while fire.t_now < fire.turbo_to:
+			await get_tree().process_frame
+		print("wet line at ", Weather.clock(fire.w.hour), ", ", fire.burnt_ha(), " ha")
+		_wet_line()
 	if args.has("ff"):
 		var t0 := Time.get_ticks_msec()
 		fire.turbo_to = fire.t_now + float(args.ff) * 3600.0
@@ -299,7 +363,7 @@ func _shoot(path: String) -> void:
 			await get_tree().process_frame
 		for i in 10:
 			await get_tree().process_frame
-		print("fast-forward %.1f h in %d ms" % [float(args.ff), Time.get_ticks_msec() - t0])
+		print("fast-forward %.1f h in %d ms, burnt %.3f ha" % [float(args.ff), Time.get_ticks_msec() - t0, fire.burnt_ha()])
 		_print_fire()
 	if args.has("camfire") and fire.front.size() > 0:
 		# aim at the tallest flames
@@ -314,6 +378,35 @@ func _shoot(path: String) -> void:
 				acc = Vector2(xy & 0xffff, (xy >> 16) & 0xffff) * data.cell
 		rig.look_at_point(Vector3(acc.x, data.height_at(acc.x, acc.y), acc.y), v[0], deg_to_rad(v[1]), deg_to_rad(v[2]))
 		_on_cam_moved()
+		for i in 30:
+			await get_tree().process_frame
+	if args.has("camair") and air.requested:
+		# follow the bucket heli onto its next drop run, then shoot mid-drop
+		var v: PackedFloat64Array = str(args.camair).split_floats(",")
+		var want := str(args.get("airstate", "run"))
+		var ag := 0
+		while ag < 20000:
+			ag += 1
+			var near := air.state == "to_target" and Vector2(air.global_position.x - air._target_point().x, air.global_position.z - air._target_point().z).length() < 500.0
+			fire.speed_i = 1 if near or air.state == want or air.state == "run" else 3
+			hud._set_speed(fire.speed_i)
+			rig.look_at_point(air.global_position + Vector3(0, -12, 0), v[0], deg_to_rad(v[1]), deg_to_rad(v[2]))
+			if air.state == want and (want != "run" or air._dropped) and (want != "dip" or air.timer < 30.0):
+				break
+			await get_tree().process_frame
+		# a chase view: the camera beside and a little above the helicopter
+		rig.set_process(false)
+		for i in 40:
+			var hp := air.global_position
+			var off := Vector3(sin(deg_to_rad(v[1])), 0, cos(deg_to_rad(v[1]))) * v[0] + Vector3(0, -sin(deg_to_rad(v[2])) * v[0], 0)
+			rig.cam.global_position = hp + off
+			rig.cam.look_at(hp + Vector3(0, -14, 0), Vector3.UP)
+			rig.cam.near = 0.5
+			if i == 20:
+				fire.speed_i = 0
+				hud._set_speed(0)
+			await get_tree().process_frame
+		if trees: trees.update_view(rig.cam.global_position, air.global_position)
 		for i in 30:
 			await get_tree().process_frame
 	if args.has("camcrew") and crew.head != Vector3.INF:
@@ -332,6 +425,7 @@ func _shoot(path: String) -> void:
 	for i in 240:
 		await get_tree().process_frame
 	print("fps: ", Engine.get_frames_per_second())
+	if air: print(air.status_text())
 	if incident: print("incident: ", incident.state, " | ", incident.outcome, " | open edge ", incident.open_m, " m | crew line ", crew.line_m, " m | ", crew.task_text)
 	if fire.first_ignition >= 0.0:
 		_print_fire()

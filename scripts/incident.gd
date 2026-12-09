@@ -25,6 +25,8 @@ var data: TerrainData
 var fire: FireSim
 var crew: Crew
 var heli: Helicopter
+var air: AirSupport
+var air_on_dispatch := true
 var fx: LineFx
 var state := "none"             # none, prerun, brief, inbound, ground, won, lost
 var rating := "High"
@@ -51,6 +53,8 @@ func setup(m: Node) -> void:
 	fire = m.fire
 	crew = m.crew
 	heli = m.heli
+	air = m.air
+	air.message.connect(_on_message)
 	fx = m.line_fx
 	crew.message.connect(_on_message)
 	crew.injured.connect(_on_injured)
@@ -69,6 +73,7 @@ func start(r: String, s: int) -> void:
 	fire.set_time(0.0)
 	crew.reset()
 	heli.reset()
+	air.reset()
 	fx.clear_prefix("inc")
 	messages.clear()
 	report.clear()
@@ -137,6 +142,8 @@ func dispatch() -> void:
 	if state != "brief" or insert_at == Vector3.INF:
 		return
 	heli.dispatch(insert_at)
+	if air_on_dispatch:
+		air.request()
 	_dispatched_t = fire.t_now
 	state = "inbound"
 	fire.speed_i = 3
@@ -281,12 +288,14 @@ func _end(won: bool, why: String) -> void:
 		"Control line cut: %s   ·   back burn lit: %s" % [Crew._dist_text(crew.line_m), Crew._dist_text(crew.burn_m)],
 		"Time on the fire: %s" % (_hm(fire.t_now - _down_t) if _down_t >= 0.0 else "never reached it"),
 		"Crew: most tired at %d%%   ·   close calls: %d" % [int(fat * 100.0), crew.near_misses],
+		"Air: %s" % ("%d bucket drops, %s" % [air.drops, air._litres_text()] if air.requested else "none used"),
 	]
 	if won:
 		report.append("Score: %d" % score())
 	_say(why, 0 if won else 2)
 	fx.clear("inc_open")
 	open_pts = PackedVector3Array()
+	air.stand_down()
 	changed.emit()
 
 

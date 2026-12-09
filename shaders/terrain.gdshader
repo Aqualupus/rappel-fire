@@ -34,6 +34,7 @@ global uniform sampler2D fire_coarse;
 global uniform float fire_now;
 global uniform bool fire_on;
 global uniform vec4 fire_map;   // cell m, width, height, cells per coarse cell
+global uniform sampler2D fire_wet;  // water drops: L/m2 at drop time, drop time (s)
 global uniform float daylight;  // 1 day .. 0 night (scripts/main.gd)
 
 varying vec3 world_pos;
@@ -223,6 +224,13 @@ void fragment() {
 		col = mix(col, ln.r > 0.95 && roadclass > 0.5 && roadclass < 4.5 ? bitumen : gravel, road * 0.92);
 		float wat = smoothstep(0.25, 0.55, ln.g);
 		col = mix(col, vec3(0.13, 0.20, 0.21) * (0.9 + 0.2 * d1.r), wat);
+		// ground and canopy darkened where a water drop landed, fading as it dries (fire_sim.glsl WET_DRY)
+		float wetv = 0.0;
+		if (fire_on) {
+			vec2 wv = texelFetch(fire_wet, c, 0).rg;
+			wetv = clamp(max(wv.r - (fire_now - wv.g) * 0.0004, 0.0) / 1.2, 0.0, 1.0);
+			col = mix(col, col * vec3(0.50, 0.56, 0.66), wetv * 0.85);
+		}
 
 		// --- planning overlays
 		vec3 ov = col;
