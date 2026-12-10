@@ -27,6 +27,7 @@ var fire: FireSim
 var crew: Crew
 var heli: Helicopter
 var air: AirSupport
+var bombers: Bombers
 var air_on_dispatch := true
 var fx: LineFx
 var state := "none"             # none, prerun, brief, inbound, ground, won, lost
@@ -60,6 +61,8 @@ func setup(m: Node) -> void:
 	heli = m.heli
 	air = m.air
 	air.message.connect(_on_message)
+	bombers = m.bombers
+	bombers.message.connect(_on_message)
 	fx = m.line_fx
 	crew.message.connect(_on_message)
 	crew.injured.connect(_on_injured)
@@ -80,6 +83,7 @@ func start(r: String, s: int) -> void:
 	crew.callsign = Crew.RAP_CALLSIGNS.pick_random()
 	heli.reset()
 	air.reset()
+	bombers.reset()
 	fx.clear_prefix("inc")
 	messages.clear()
 	report.clear()
@@ -340,7 +344,7 @@ func _end(won: bool, why: String) -> void:
 		"Control line cut: %s   ·   dead edge tracked: %s   ·   back burn lit: %s" % [Crew._dist_text(crew.line_m), Crew._dist_text(crew.track_m), Crew._dist_text(crew.burn_m)],
 		"Time on the fire: %s" % (_hm(fire.t_now - _down_t) if _down_t >= 0.0 else "never reached it"),
 		"Crew: most tired at %d%%   ·   close calls: %d" % [int(fat * 100.0), crew.near_misses],
-		"Air: %s" % ("%d bucket drops, %s" % [air.drops, air._litres_text()] if air.requested else "none used"),
+		"Air: %s   ·   air tankers: %s" % ["%d bucket drops, %s" % [air.drops, air._litres_text()] if air.requested else "no bucket heli", bombers.report_text()],
 	]
 	if crew.kit_lost:
 		report.append("Gear packs: LOST when the insertion site burnt over (-300)")
@@ -352,6 +356,7 @@ func _end(won: bool, why: String) -> void:
 	open_pts = PackedVector3Array()
 	dead_pts = PackedVector3Array()
 	air.stand_down()
+	bombers.stand_down()
 	changed.emit()
 
 

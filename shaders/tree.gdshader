@@ -19,6 +19,7 @@ uniform bool consumable = false;   // ferns and shrubs: gone once burnt
 
 global uniform sampler2D fire_t;
 global uniform sampler2D fire_info;
+global uniform sampler2D fire_wet;
 global uniform float fire_now;
 global uniform bool fire_on;
 global uniform vec4 fire_map;
@@ -27,6 +28,7 @@ varying float local_h;
 varying float tint;
 varying float char_h;
 varying float scorch;
+varying float ret;   // retardant on the crown (pink stain)
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
@@ -41,10 +43,12 @@ void vertex() {
 		char_h = INSTANCE_CUSTOM.r;
 		tint = INSTANCE_CUSTOM.g;
 		scorch = INSTANCE_CUSTOM.b;
+		ret = 0.0;
 		// this sim's fire: char the trunk, scorch or burn off the crown
 		if (fire_on) {
 			ivec2 fc = clamp(ivec2(floor(wp.xz / fire_map.x)), ivec2(0), ivec2(fire_map.yz) - 1);
 			float ft = texelFetch(fire_t, fc, 0).r;
+			ret = clamp(texelFetch(fire_wet, fc, 0).b / 0.8, 0.0, 1.0);
 			if (ft <= fire_now) {
 				vec4 fi = texelFetch(fire_info, fc, 0);
 				float sev = fi.b * 3.0;
@@ -73,6 +77,7 @@ void fragment() {
 		c *= mix(0.85, 1.12, tint);
 		c = mix(c, c * vec3(1.15, 0.95, 0.8), tint * 0.3);
 		c = mix(c, vec3(0.42, 0.30, 0.16), scorch);
+		c = mix(c, vec3(0.80, 0.24, 0.32), ret * 0.65);
 		if (lod_mode == 1) c *= 0.82;   // the baked picture already has some lighting in it
 		ALBEDO = c;
 		ALPHA = t.a;

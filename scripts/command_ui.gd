@@ -11,6 +11,7 @@ const TOOLS := {
 	"attack": ["K", "Direct attack", "Click the fire edge: the crew works along the open edge from there, knocking down low flames. Or drag a path"],
 	"track": ["T", "Track dead edge", "Click a dead (amber) edge: the crew strings out into the black and tracks it, much faster than direct attack. Or drag a path. Not for live edge"],
 	"drop": ["X", "Bucket drops", "Click a spot or drag along an edge: the bucket heli cycles drops on it (one ~50 m load per run)"],
+	"bomb": ["Z", "Bombing run", "Drag a line: the two air tankers work along it, ~150 m per load. Retardant goes on unburnt fuel ahead of the fire; water/foam knocks flames down. Toggle the load with the Load button"],
 }
 const LEVEL_COL := [Color(0.85, 0.9, 1.0), Color(1.0, 0.85, 0.35), Color(1.0, 0.35, 0.3)]
 
@@ -33,6 +34,8 @@ var air_lbl: Label
 var air_chk: CheckBox
 var air_btn: Button
 var ref_btn: Button
+var bomb_lbl: Label
+var load_btn: Button
 var bars: Array[ProgressBar] = []
 var names: Array[Label] = []
 var tool_btns := {}
@@ -112,8 +115,9 @@ func setup(m: Node) -> void:
 	crew_panel.anchor_bottom = 1.0
 	crew_panel.offset_left = -560
 	crew_panel.offset_right = 170
-	crew_panel.offset_top = -240
+	crew_panel.offset_top = -270
 	crew_panel.offset_bottom = -80
+	crew_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	var cv := VBoxContainer.new()
 	crew_panel.add_child(cv)
 	var top := HBoxContainer.new()
@@ -153,6 +157,24 @@ func setup(m: Node) -> void:
 	ref_btn.focus_mode = Control.FOCUS_NONE
 	ref_btn.pressed.connect(func(): main.air.refuel_now(); _refresh_live())
 	arow.add_child(ref_btn)
+	var brow := HBoxContainer.new()
+	cv.add_child(brow)
+	bomb_lbl = Label.new()
+	_style(bomb_lbl, 13, Color(1.0, 0.7, 0.72))
+	bomb_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bomb_lbl.clip_text = true
+	brow.add_child(bomb_lbl)
+	load_btn = Button.new()
+	load_btn.focus_mode = Control.FOCUS_NONE
+	load_btn.tooltip_text = "Load for the next bombing run you draw: retardant (ahead of the fire, lasts for hours) or water/foam (knocks flames down, dries out)"
+	load_btn.pressed.connect(func(): main.bombers.kind = "water" if main.bombers.kind == "retardant" else "retardant"; _refresh_live())
+	brow.add_child(load_btn)
+	var brel := Button.new()
+	brel.text = "Release tankers"
+	brel.focus_mode = Control.FOCUS_NONE
+	brel.tooltip_text = "Stop the air tankers' tasking (loaded aircraft hold near the fire)"
+	brel.pressed.connect(func(): main.bombers.release())
+	brow.add_child(brel)
 	var mrow := HBoxContainer.new()
 	mrow.add_theme_constant_override("separation", 10)
 	cv.add_child(mrow)
@@ -170,7 +192,8 @@ func setup(m: Node) -> void:
 		pb.custom_minimum_size = Vector2(98, 8)
 		mb.add_child(pb)
 		bars.append(pb)
-	var orow := HBoxContainer.new()
+	var orow := HFlowContainer.new()   # wraps onto a second line rather than widening the panel
+	orow.custom_minimum_size = Vector2(700, 0)
 	cv.add_child(orow)
 	for k in TOOLS:
 		var b := Button.new()
@@ -307,6 +330,7 @@ func _unhandled_key_input(e: InputEvent) -> void:
 		KEY_B: _pick_tool("burn")
 		KEY_K: _pick_tool("attack")
 		KEY_X: _pick_tool("drop")
+		KEY_Z: _pick_tool("bomb")
 		KEY_T: _pick_tool("track")
 		KEY_H: main.crew.hold()
 		KEY_TAB: _focus_crew()
@@ -367,6 +391,9 @@ func _issue() -> void:
 		return
 	if tool == "drop":
 		main.air.task(_simplify(pts))
+		return
+	if tool == "bomb":
+		main.bombers.task(_simplify(pts))
 		return
 	main.crew.order(tool, _simplify(pts), _queue)
 
@@ -459,6 +486,8 @@ func _refresh_live() -> void:
 		air_lbl.text = main.air.status_text()
 		air_btn.visible = not main.air.requested
 		ref_btn.disabled = not main.air.can_refuel_now()
+		bomb_lbl.text = main.bombers.status_text()
+		load_btn.text = "Load: %s" % ("Retardant" if main.bombers.kind == "retardant" else "Water/foam")
 		task_lbl.text = c.task_text + ("   ·   %d more order(s) queued" % (c.orders.size() - 1) if c.orders.size() > 1 else "")
 		if inc.contained:
 			contain_lbl.text = "EDGE TRACKED %d / %d min" % [int((f.t_now - inc.contained_since) / 60.0), int(Incident.HOLD / 60.0)]
@@ -474,6 +503,6 @@ func _refresh_live() -> void:
 			bars[i].modulate = Color(0.5, 0.9, 0.5).lerp(Color(1.0, 0.3, 0.2), mb.fat)
 	if tool != "":
 		tip_lbl.text = "%s: %s. Drag on the ground%s.%s Esc: cancel." % [TOOLS[tool][1], TOOLS[tool][2],
-			" (or click a point)" if tool in ["move", "attack", "drop", "track"] else "", "" if tool == "drop" else " Shift: add to queue."]
+			" (or click a point)" if tool in ["move", "attack", "drop", "track", "bomb"] else "", "" if tool in ["drop", "bomb"] else " Shift: add to queue."]
 	else:
 		tip_lbl.text = ""

@@ -30,6 +30,8 @@ extends Node3D
 ##   --burnpacks              test: light a fire beside the gear packs once they're down
 ##   --camheli=dist,yaw,pitch chase view of the rap machine mid-rappel (with --autoplay);
 ##                            --helistep=N picks the insertion step (2 = second pair, 6 = first pack)
+##   --autobomb=retardant|water  test: task the air tankers across the head once the crew is down
+##   --cambomb=dist,yaw,pitch chase view of the first air tanker run (with --autobomb)
 ##   --camair=dist,yaw,pitch  chase view of the bucket heli on its next drop run (--airstate=dip for the dip)
 ##   --wetline=x1,z1,x2,z2[;...] or head   lay bucket loads along these lines (--wetat=H hours in; --nodry: never dries)
 
@@ -45,6 +47,7 @@ var line_fx: LineFx
 var crew: Crew
 var heli: Helicopter
 var air: AirSupport
+var bombers: Bombers
 var incident: Incident
 var cmd: CommandUi
 var _auto_r := 0.0
@@ -103,6 +106,9 @@ func _ready() -> void:
 	air = AirSupport.new()
 	add_child(air)
 	air.setup(self)
+	bombers = Bombers.new()
+	add_child(bombers)
+	bombers.setup(self)
 	incident = Incident.new()
 	add_child(incident)
 	incident.setup(self)
@@ -252,6 +258,13 @@ func _process(_dt: float) -> void:
 	if incident and args.has("autoair") and incident.state == "ground" and fire.t_now >= _auto_air_t:
 		_auto_air_t = fire.t_now + 600.0
 		_auto_air()
+	if incident and args.has("autobomb") and not _bomb_done and incident.state == "ground" and incident.open_pts.size() > 0:
+		_bomb_done = true
+		bombers.kind = "water" if str(args.autobomb) == "water" else "retardant"
+		bombers.task(PackedVector3Array(_bomb_line()))
+	if incident and args.has("autobomb") and _bomb_done and fire.t_now >= _bomb_log_t:
+		_bomb_log_t = fire.t_now + 900.0
+		print("[%s] %s | %.1f ha" % [Weather.clock(fire.w.hour), bombers.status_text(), fire.burnt_ha()])
 
 
 func _autoplay_start() -> void:
@@ -273,11 +286,30 @@ func _autoplay_start() -> void:
 var _auto_air_t := 0.0
 var _refuel_done := false
 var _auto_air_t2 := 0.0
+var _bomb_done := false
+var _bomb_log_t := 0.0
 
 
 func _auto_air() -> void:
 	## Test: drop along the head, a line across the downwind edge of the fire box.
 	air.task(PackedVector3Array(_head_line()))
+
+
+func _bomb_line() -> Array:
+	## Test: a line across the wind. Retardant: 600 m long, 200 m downwind of the
+	## head; water: 300 m along the head edge itself.
+	var a := deg_to_rad(fire.w.dir)
+	var dn := -Vector3(sin(a), 0, -cos(a))        # downwind
+	var across := Vector3(-dn.z, 0, dn.x)
+	var o := incident.site
+	var far := 0.0
+	for p in incident.open_pts:
+		far = maxf(far, (p - o).dot(dn))
+	var ret := bombers.kind == "retardant"
+	var c := o + dn * (far + (200.0 if ret else 10.0))
+	var half := 300.0 if ret else 150.0
+	print("bomb line %s: %d m downwind of the origin" % [bombers.kind, int(far + (200.0 if ret else 10.0))])
+	return [c - across * half, c + across * half]
 
 
 func _head_line() -> Array:
@@ -457,6 +489,46 @@ func _shoot(path: String) -> void:
 		if trees: trees.update_view(rig.cam.global_position, air.global_position)
 		for i in 30:
 			await get_tree().process_frame
+	if args.has("cambomb"):
+		# chase the first air tanker onto its run and shoot just after the gate opens
+		var v: PackedFloat64Array = str(args.cambomb).split_floats(",")
+		var pl: Dictionary = bombers.planes[0]
+		var bg := 0
+		while bg < 80000 and not (pl.state == "run" and pl.dropped and pl.drop_t < 1.2):
+			bg += 1
+			fire.speed_i = 1 if pl.state == "run" else 3
+			hud._set_speed(fire.speed_i)
+			await get_tree().process_frame
+		print("bomber: ", bombers.status_text())
+		fire.speed_i = 0
+		hud._set_speed(0)
+		rig.set_process(false)
+		var hp: Vector3 = pl.node.global_position
+		var off := Vector3(sin(deg_to_rad(v[1])), 0, cos(deg_to_rad(v[1]))) * v[0] * cos(deg_to_rad(v[2])) \
+			+ Vector3(0, -sin(deg_to_rad(v[2])) * v[0], 0)
+		rig.cam.global_position = hp + off
+		rig.cam.look_at(hp + Vector3(0, -15, 0), Vector3.UP)
+		rig.cam.near = 0.3
+		if trees: trees.update_view(rig.cam.global_position, hp)
+		for i in 60:
+			await get_tree().process_frame
+		if args.has("shot"):
+			# diagnostic second frame without smoke and fog
+			var vis := fx.smoke.visible
+			fx.smoke.visible = false
+			var fog := env.fog_enabled
+			var vfog := env.volumetric_fog_enabled
+			env.fog_enabled = false
+			env.volumetric_fog_enabled = false
+			for i in 10:
+				await get_tree().process_frame
+			get_viewport().get_texture().get_image().save_png(str(args.shot).replace(".png", "_clear.png"))
+			print("cam ", rig.cam.global_position, " plane ", hp, " ground ", data.height_at(hp.x, hp.z))
+			fx.smoke.visible = vis
+			env.fog_enabled = fog
+			env.volumetric_fog_enabled = vfog
+			for i in 10:
+				await get_tree().process_frame
 	if args.has("camheli") and heli.state != "base":
 		# chase view of the rap machine with the second pair on the ropes
 		var v: PackedFloat64Array = str(args.camheli).split_floats(",")

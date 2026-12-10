@@ -157,9 +157,9 @@ func _init_gpu() -> void:
 	z1.resize(W * H)
 	_line = _tex(W, H, RenderingDevice.DATA_FORMAT_R8_UNORM, usage, z1)
 	_origin = _tex(W, H, RenderingDevice.DATA_FORMAT_R32_SFLOAT, usage, zero)
-	var z8 := PackedByteArray()
-	z8.resize(W * H * 8)
-	_wet = _tex(W, H, RenderingDevice.DATA_FORMAT_R32G32_SFLOAT, usage, z8)
+	var z16 := PackedByteArray()
+	z16.resize(W * H * 16)
+	_wet = _tex(W, H, RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, usage, z16)
 	_query = rd.storage_buffer_create(QUERY_CAP * 16)
 	_area = rd.storage_buffer_create(AREA_MAX * AREA_MAX * 4)
 
@@ -233,9 +233,10 @@ func paint_line(a: Vector3, b: Vector3, hold_kw: float, half_width_m := 7.5) -> 
 	_ops.append([5, r, 0, fl])
 
 
-func water_drop(a: Vector3, b: Vector3, half_width_m: float, litres_m2: float, knock_kw: float) -> void:
+func water_drop(a: Vector3, b: Vector3, half_width_m: float, litres_m2: float, knock_kw: float, retardant := false) -> void:
 	## A bucket or tank drop laid from a to b: knocks down flames up to knock_kw
 	## (for a full drop) and wets the fuel, which slows spread until it dries.
+	## Retardant also leaves salts on the fuel that keep slowing spread for hours.
 	var ca := Vector2(a.x, a.z) / data.cell
 	var cb := Vector2(b.x, b.z) / data.cell
 	var hw := half_width_m / data.cell
@@ -244,7 +245,7 @@ func water_drop(a: Vector3, b: Vector3, half_width_m: float, litres_m2: float, k
 	r = r.intersection(Rect2i(0, 0, W, H))
 	if r.size.x <= 0 or r.size.y <= 0:
 		return
-	var fl := PackedFloat32Array([t_now, ca.x, ca.y, cb.x, cb.y, hw, litres_m2, knock_kw])
+	var fl := PackedFloat32Array([t_now, ca.x, ca.y, cb.x, cb.y, hw, litres_m2, knock_kw, 1.0 if retardant else 0.0])
 	fl.resize(16)
 	_ops.append([9, r, 0, fl])
 	if not active:
@@ -619,8 +620,10 @@ func debug_png(path: String) -> void:
 					col = Color(0, 0, 0)
 				if t_now - t < 120.0:
 					col = Color(1, 1, 1)
-			var wl := wet[i * 2] - (t_now - wet[i * 2 + 1]) * (0.0 if debug_flags & 2 else 0.0004)
-			if wl > 0.05:
+			var wl := wet[i * 4] - (t_now - wet[i * 4 + 1]) * (0.0 if debug_flags & 2 else 0.0004)
+			if wet[i * 4 + 2] > 0.05:
+				col = col.lerp(Color(0.1, 0.9, 0.3), clampf(0.3 + wet[i * 4 + 2] * 0.4, 0.0, 0.85))   # green: stands out from the fire's hour bands
+			elif wl > 0.05:
 				col = col.lerp(Color(0.1, 0.45, 1.0), clampf(0.3 + wl * 0.4, 0.0, 0.85))
 				if inf[i * 4 + 3] & 2:
 					col = Color(1, 0, 1)

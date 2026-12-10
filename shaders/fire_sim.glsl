@@ -22,6 +22,7 @@
 // modes: 0 spread, 1 stats, 2 coarse grid + embers, 3 ignite disc, 4 reset,
 //        5 paint control line, 6 put out disc, 7 crew safety query, 8 area status,
 //        9 water drop (knocks down flames, wets fuel; wet fuel slows spread until it dries)
+//          or a retardant drop (curing = 1): also leaves fire-retardant salts that slow spread for hours
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
@@ -37,7 +38,7 @@ layout(set = 0, binding = 8, r8) uniform restrict image2D line_img;       // con
 layout(set = 0, binding = 9, r32f) uniform restrict image2D origin_img;   // when the fire run reaching this cell was lit
 layout(set = 0, binding = 10, std430) restrict readonly buffer Query { vec4 qpos[]; };  // crew cells (x, y, 0, 0)
 layout(set = 0, binding = 11, std430) restrict writeonly buffer Area { uint area[]; };   // mode 8 output, 1 per cell
-layout(set = 0, binding = 12, rg32f) uniform restrict image2D wet_img;    // water on the fuel: L/m2 at drop time, drop time
+layout(set = 0, binding = 12, rgba32f) uniform restrict image2D wet_img;  // water on the fuel: L/m2 at drop time, drop time; b = retardant L/m2 (doesn't dry)
 
 layout(push_constant, std430) uniform PC {
 	int mode; int ox; int oy; int w; int h; int p0; int step; int flags;
@@ -79,6 +80,11 @@ bool inside(ivec2 c, ivec2 sz) { return c.x >= 0 && c.y >= 0 && c.x < sz.x && c.
 bool burnable(vec4 f) { return f.a > 0.5 / 255.0 && f.r > 0.5 / 255.0; }
 float line_at(ivec2 c) { return imageLoad(line_img, c).r * LINE_I; }
 int flags_at(ivec2 c) { return int(imageLoad(info_img, c).a * 255.0 + 0.5); }
+// Retardant holds a fire like a control line unless the fire is hotter than ~RET_HOLD kW/m per L/m2
+// (a ~1 L/m2 line stops a moderate head fire); where a hot run breaches it, spread is still slowed.
+const float RET_HOLD = 2500.0;
+const float RET_K = 1.5;
+float ret_at(ivec2 c) { return imageLoad(wet_img, c).b; }
 float wet_at(ivec2 c) { vec2 w = imageLoad(wet_img, c).rg; return max(w.r - (pc.t_now - w.g) * ((pc.flags & 2) != 0 ? 0.0 : WET_DRY), 0.0); }   // flag 2: never dries (testing)
 float accel(float age, bool grass) { return 1.0 - 0.8 * exp(-max(age, 0.0) / (grass ? 300.0 : 900.0)); }
 int code_of(vec4 f) { return int(f.a * 255.0 + 0.5); }
@@ -199,12 +205,14 @@ void spread(ivec2 c) {
 	vec2 wt = vec2(pc.wtx, pc.wtz);
 	float hold = line_at(c);
 	float wet_c = wet_at(c);   // wet fuel: ~1.5 L/m2 cuts spread to a few %
+	float ret_c = ret_at(c);
 	float best = NEVER, best_r = 0.0, best_o = 0.0;
 	for (int k = 0; k < 16; k++) {
 		ivec2 o = OFS[k];
 		ivec2 n = c - o;
 		if (!inside(n, sz)) continue;
 		float wet_p = wet_c;
+		float ret_p = ret_c;
 		float Tn = imageLoad(t_img, n).r;
 		if (Tn > pc.t_now) continue;
 		if (k >= 4) {
@@ -216,6 +224,7 @@ void spread(ivec2 c) {
 			if (!nb[(a.y + 1) * 3 + a.x + 1] && !nb[(b.y + 1) * 3 + b.x + 1]) continue;
 			// a long step can't jump a wet strip: it is slowed by the drier of the two cells it passes
 			wet_p = max(wet_c, min(wet_at(c + a), wet_at(c + b)));
+			ret_p = max(ret_c, min(ret_at(c + a), ret_at(c + b)));
 		}
 		// a burnt-out cell stops feeding its neighbours after a while (grass quickly, forest logs smoulder)
 		vec4 ninf = imageLoad(info_img, n);
@@ -224,6 +233,7 @@ void spread(ivec2 c) {
 		if (pc.t_now - Tn > ((fl & 1) != 0 ? pc.win_grass : pc.win_forest)) continue;
 		// a control line holds unless the fire next to it burns hotter than it can stop
 		if (hold > 0.0 && exp(ninf.r * LOG_I) - 1.0 < hold) continue;
+		if (ret_p > 0.25 && exp(ninf.r * LOG_I) - 1.0 < ret_p * RET_HOLD) continue;
 		float org = imageLoad(origin_img, n).r;
 		float len = length(vec2(o));
 		float d = len * pc.cell;
@@ -231,7 +241,7 @@ void spread(ivec2 c) {
 		// each stencil direction stands for its ~26 degree sector: take the best rate in it,
 		// otherwise a narrow wind-driven ellipse falls between directions and the head stalls
 		float ang = max(acos(clamp(dot(dir, wt), -1.0, 1.0)) - 0.232, 0.0);
-		float r = hd.ros * (1.0 - e) / (1.0 - e * cos(ang)) * accel(Tn - org, hd.grass) * exp(-2.0 * wet_p);
+		float r = hd.ros * (1.0 - e) / (1.0 - e * cos(ang)) * accel(Tn - org, hd.grass) * exp(-2.0 * wet_p - RET_K * ret_p);
 		// slope over ~30 m (one cell beyond each end) so 10 m gully noise doesn't dominate
 		ivec2 mxs = sz - 1;
 		float s = degrees(atan((imageLoad(h_img, clamp(c + o, ivec2(0), mxs)).r
@@ -350,7 +360,7 @@ void coarse_pass(ivec2 cc) {
 			if (!burnable(lf)) continue;
 			if (imageLoad(t_img, lc).r <= pc.t_now) continue;
 			Head hd = head_fire(lc, lf);
-			if (rnd(s) >= hd.ign * exp(-3.0 * wet_at(lc))) continue;
+			if (rnd(s) >= hd.ign * exp(-3.0 * wet_at(lc) - RET_K * ret_at(lc))) continue;
 			if (line_at(lc) > 0.0 && rnd(s) < 0.7) continue;   // bare mineral earth rarely catches
 			imageStore(t_img, lc, vec4(pc.t_now));
 			imageStore(origin_img, lc, vec4(pc.t_now));
@@ -403,8 +413,9 @@ void put_out(ivec2 c) {
 	imageStore(info_img, c, vec4(inf.rgb, float(fl | OUT) / 255.0));
 }
 
-// mode 9: a bucket drop along a-b. floats: t_now, spot_dt=ax, u10=ay, wtx=bx, wtz=by (cells),
-// temp = half width (cells), dew = mean L/m2, df = intensity (kW/m) a full drop knocks down
+// mode 9: a bucket or tank drop along a-b. floats: t_now, spot_dt=ax, u10=ay, wtx=bx, wtz=by (cells),
+// temp = half width (cells), dew = mean L/m2, df = intensity (kW/m) a full drop knocks down,
+// curing = 1 for retardant (most of it is water, the rest leaves salts that keep working)
 void water_drop(ivec2 c) {
 	vec2 a = vec2(pc.spot_dt, pc.u10), b = vec2(pc.wtx, pc.wtz);
 	vec2 p = vec2(c) + 0.5;
@@ -414,7 +425,8 @@ void water_drop(ivec2 c) {
 	if (d > 1.0) return;
 	// heavier in the middle of the pattern and the first part of the run
 	float amt = pc.dew * 1.25 * (1.0 - 0.5 * d * d) * mix(1.1, 0.9, k);
-	imageStore(wet_img, c, vec4(wet_at(c) + amt, pc.t_now, 0.0, 0.0));
+	float ret = ret_at(c) + (pc.curing > 0.5 ? amt : 0.0);
+	imageStore(wet_img, c, vec4(wet_at(c) + amt, pc.t_now, ret, 0.0));
 	float T = imageLoad(t_img, c).r;
 	if (T > pc.t_now) return;
 	vec4 inf = imageLoad(info_img, c);
