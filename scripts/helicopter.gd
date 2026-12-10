@@ -27,6 +27,8 @@ var pair := 0
 var eta := 0.0
 var _last_t := 0.0
 var _rotor: Node3D
+var _tail: Node3D
+var _doors: Array = []
 var _ropes: Array[MeshInstance3D] = []
 var _vel := Vector3.ZERO
 
@@ -84,6 +86,8 @@ func _process(delta: float) -> void:
 		_step(dt / n)
 	if _rotor:
 		_rotor.rotate_y(delta * 28.0)
+	if _tail:
+		_tail.rotate_x(delta * 140.0)
 	if visible:
 		fx.marker("heli", global_position, "✚ Rappel heli", Color(1.0, 0.95, 0.6), 22)
 
@@ -163,6 +167,8 @@ func _face(v: Vector3) -> void:
 
 
 func _door(side: int) -> Vector3:
+	if _doors.size() == 2 and _doors[side]:
+		return _doors[side].global_position
 	return to_global(Vector3(1.5 * (side * 2 - 1), -0.6, 0.6))
 
 
@@ -175,69 +181,11 @@ func _rope(i: int, a: Vector3, b: Vector3) -> void:
 
 
 func _build() -> void:
-	var red := StandardMaterial3D.new()
-	red.albedo_color = Color(0.75, 0.10, 0.08)
-	red.metallic = 0.2
-	red.roughness = 0.45
-	var white := StandardMaterial3D.new()
-	white.albedo_color = Color(0.92, 0.92, 0.90)
-	white.roughness = 0.5
-	var dark := StandardMaterial3D.new()
-	dark.albedo_color = Color(0.12, 0.12, 0.13)
-	dark.roughness = 0.6
-	var glass := StandardMaterial3D.new()
-	glass.albedo_color = Color(0.15, 0.22, 0.28)
-	glass.metallic = 0.6
-	glass.roughness = 0.1
-	var body := CapsuleMesh.new()
-	body.radius = 1.35
-	body.height = 9.0
-	_add(body, red, Vector3(0, 0, 0.5), Vector3(PI * 0.5, 0, 0))
-	var belly := BoxMesh.new()
-	belly.size = Vector3(2.5, 0.5, 6.5)
-	_add(belly, white, Vector3(0, -0.9, 0.3))
-	var nose := SphereMesh.new()
-	nose.radius = 1.2
-	nose.height = 2.0
-	_add(nose, glass, Vector3(0, 0.2, -3.4))
-	var boom := CylinderMesh.new()
-	boom.top_radius = 0.35
-	boom.bottom_radius = 0.6
-	boom.height = 7.5
-	_add(boom, red, Vector3(0, 0.5, 8.0), Vector3(PI * 0.5, 0, 0))
-	var fin := BoxMesh.new()
-	fin.size = Vector3(0.18, 2.2, 1.4)
-	_add(fin, red, Vector3(0, 1.4, 11.4), Vector3(-0.3, 0, 0))
-	var stab := BoxMesh.new()
-	stab.size = Vector3(2.6, 0.1, 0.8)
-	_add(stab, white, Vector3(0, 0.6, 10.6))
-	for s in [-1.0, 1.0]:
-		var skid := CylinderMesh.new()
-		skid.top_radius = 0.08
-		skid.bottom_radius = 0.08
-		skid.height = 5.5
-		_add(skid, dark, Vector3(1.2 * s, -2.0, 0.4), Vector3(PI * 0.5, 0, 0))
-		var strut := BoxMesh.new()
-		strut.size = Vector3(0.1, 0.9, 0.1)
-		_add(strut, dark, Vector3(1.1 * s, -1.6, -1.0))
-		_add(strut, dark, Vector3(1.1 * s, -1.6, 1.8))
-	var mast := CylinderMesh.new()
-	mast.top_radius = 0.2
-	mast.bottom_radius = 0.3
-	mast.height = 0.8
-	_add(mast, dark, Vector3(0, 1.6, 0.3))
-	_rotor = Node3D.new()
-	_rotor.position = Vector3(0, 2.0, 0.3)
-	add_child(_rotor)
-	for k in 4:
-		var blade := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.5, 0.06, 7.0)
-		blade.mesh = bm
-		blade.material_override = dark
-		blade.position = Vector3(0, 0, 3.5).rotated(Vector3.UP, k * PI * 0.5)
-		blade.rotation.y = k * PI * 0.5
-		_rotor.add_child(blade)
+	# Bell 412-style medium twin, modelled in Blender (tools/blender/build_medium_heli.py)
+	var model := AircraftModel.attach(self, AircraftModel.MEDIUM_HELI)
+	_rotor = AircraftModel.part(model, "MainRotor")
+	_tail = AircraftModel.part(model, "TailRotor")
+	_doors = [AircraftModel.part(model, "DoorL"), AircraftModel.part(model, "DoorR")]
 	for i in 2:
 		var r := MeshInstance3D.new()
 		var cm := CylinderMesh.new()

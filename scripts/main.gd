@@ -27,6 +27,7 @@ extends Node3D
 ##   --shadowsplits=2|4 --shadowmul=K   test shadow cascades / distance (K x camera distance)
 ##   --hide=smoke,flames,shadows,ssao,glow,ghost,lines   test: switch effects off (with --fpslog)
 ##   --fpsat=H                with --fpslog: fast-forward to hour H first
+##   --camheli=dist,yaw,pitch chase view of the rap machine mid-rappel (with --autoplay)
 ##   --camair=dist,yaw,pitch  chase view of the bucket heli on its next drop run (--airstate=dip for the dip)
 ##   --wetline=x1,z1,x2,z2[;...] or head   lay bucket loads along these lines (--wetat=H hours in; --nodry: never dries)
 
@@ -445,6 +446,27 @@ func _shoot(path: String) -> void:
 			await get_tree().process_frame
 		if trees: trees.update_view(rig.cam.global_position, air.global_position)
 		for i in 30:
+			await get_tree().process_frame
+	if args.has("camheli") and heli.state != "base":
+		# chase view of the rap machine with the second pair on the ropes
+		var v: PackedFloat64Array = str(args.camheli).split_floats(",")
+		var hg := 0
+		while hg < 40000 and not (heli.state == "rappel" and heli.pair == 1 and heli.timer > Helicopter.HOOKUP + 15.0):
+			hg += 1
+			fire.speed_i = 1 if heli.state in ["hover", "rappel"] else 3
+			hud._set_speed(fire.speed_i)
+			await get_tree().process_frame
+		fire.speed_i = 0
+		hud._set_speed(0)
+		rig.set_process(false)
+		var hp := heli.global_position
+		var off := Vector3(sin(deg_to_rad(v[1])), 0, cos(deg_to_rad(v[1]))) * v[0] * cos(deg_to_rad(v[2])) \
+			+ Vector3(0, -sin(deg_to_rad(v[2])) * v[0], 0)
+		rig.cam.global_position = hp + off
+		rig.cam.look_at(hp + Vector3(0, -6, 0), Vector3.UP)
+		rig.cam.near = 0.3
+		if trees: trees.update_view(rig.cam.global_position, hp)
+		for i in 60:
 			await get_tree().process_frame
 	if args.has("camcrew") and crew.head != Vector3.INF:
 		var spread := PackedStringArray()

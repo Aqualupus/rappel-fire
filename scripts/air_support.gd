@@ -1,6 +1,7 @@
 class_name AirSupport
 extends Node3D
-## Bucketing helicopter (a medium helicopter with a ~1,200 L underslung bucket).
+## Bucketing helicopter: a light single (AS350 "Squirrel" style) with a ~900 L
+## underslung bucket on a longline.
 ##
 ## The player tasks it onto a point or a short line; the pilot then cycles on
 ## its own: fly to the nearest dam or lake, dip, fly back, line up and drop one
@@ -17,13 +18,13 @@ signal message(text: String, level: int)
 const CALLSIGN := "Helitack 331"
 const BASE := Vector3(-12000.0, 1400.0, 1500.0)
 const SPINUP := 900.0          # s from request to airborne
-const CRUISE := 55.0           # m/s empty
-const LOADED := 42.0           # m/s with a full bucket slung
+const CRUISE := 60.0           # m/s empty, bucket slung
+const LOADED := 45.0           # m/s with a full bucket
 const RUN_SPEED := 22.0        # m/s on the drop run
-const DIP := 45.0              # s in the hover filling the bucket
-const LOAD_L := 1200.0
-const DROP_LEN := 50.0         # m of ground covered per load
-const DROP_HALF := 12.0        # m half width of the pattern (~1 L/m2 over 50 x 24 m)
+const DIP := 40.0              # s in the hover filling the bucket
+const LOAD_L := 900.0          # light-single bucket (was 1,200 L for a medium)
+const DROP_LEN := 40.0         # m of ground covered per load
+const DROP_HALF := 11.0        # m half width of the pattern (~1 L/m2 over 40 x 22 m)
 const KNOCK_KW := 3000.0       # flames a full load knocks down
 const ENDURANCE := 8100.0      # s of flying per tank
 const REFUEL := 1500.0         # s on the pad
@@ -59,6 +60,8 @@ var _dropped := false
 var _aborts := 0
 var _said := {}
 var _rotor: Node3D
+var _tail: Node3D
+var _hook: Node3D
 var _bucket: Node3D
 var _line: MeshInstance3D
 var _spray: GPUParticles3D
@@ -212,7 +215,9 @@ func _process(delta: float) -> void:
 	for i in n:
 		_step(dt / n)
 	if _rotor:
-		_rotor.rotate_y(delta * 28.0)
+		_rotor.rotate_y(-delta * 36.0)   # 3 blades, clockwise from above
+	if _tail:
+		_tail.rotate_x(delta * 180.0)
 	_place_bucket(delta)
 	_spray.emitting = state == "run" and _dropped and _run_s < 6.0
 	if visible:
@@ -510,7 +515,7 @@ static func _at(pts: PackedVector3Array, cum: PackedFloat32Array, s: float) -> V
 # ---------------------------------------------------------------- model
 
 func _place_bucket(delta: float) -> void:
-	var hook := global_position + Vector3(0, -2.2, 0)
+	var hook := _hook.global_position if _hook else global_position + Vector3(0, -2.2, 0)
 	var want := hook + Vector3(-_vel.x, 0, -_vel.z) * 0.12 + Vector3(0, -LINE_LEN, 0)
 	if _bucket.global_position.distance_to(want) > 60.0:
 		_bucket.global_position = want
@@ -525,51 +530,16 @@ func _place_bucket(delta: float) -> void:
 
 
 func _build() -> void:
-	var yel := StandardMaterial3D.new()
-	yel.albedo_color = Color(0.95, 0.72, 0.08)
-	yel.roughness = 0.45
+	# AS350-style light single, modelled in Blender (tools/blender/build_light_heli.py)
+	var model := AircraftModel.attach(self, AircraftModel.LIGHT_HELI)
+	_rotor = AircraftModel.part(model, "MainRotor")
+	_tail = AircraftModel.part(model, "TailRotor")
+	_hook = AircraftModel.part(model, "Hook")
 	var dark := StandardMaterial3D.new()
 	dark.albedo_color = Color(0.14, 0.14, 0.15)
 	dark.roughness = 0.6
-	var glass := StandardMaterial3D.new()
-	glass.albedo_color = Color(0.15, 0.22, 0.28)
-	glass.metallic = 0.6
-	glass.roughness = 0.1
 	var orange := StandardMaterial3D.new()
 	orange.albedo_color = Color(0.95, 0.35, 0.05)
-	var body := CapsuleMesh.new()
-	body.radius = 1.25
-	body.height = 8.0
-	_add(self, body, yel, Vector3(0, 0, 0.4), Vector3(PI * 0.5, 0, 0))
-	var nose := SphereMesh.new()
-	nose.radius = 1.1
-	nose.height = 1.8
-	_add(self, nose, glass, Vector3(0, 0.2, -3.0))
-	var boom := CylinderMesh.new()
-	boom.top_radius = 0.3
-	boom.bottom_radius = 0.55
-	boom.height = 7.0
-	_add(self, boom, yel, Vector3(0, 0.5, 7.4), Vector3(PI * 0.5, 0, 0))
-	var fin := BoxMesh.new()
-	fin.size = Vector3(0.16, 2.0, 1.3)
-	_add(self, fin, dark, Vector3(0, 1.3, 10.6), Vector3(-0.3, 0, 0))
-	for s in [-1.0, 1.0]:
-		var skid := CylinderMesh.new()
-		skid.top_radius = 0.07
-		skid.bottom_radius = 0.07
-		skid.height = 5.0
-		_add(self, skid, dark, Vector3(1.1 * s, -1.9, 0.4), Vector3(PI * 0.5, 0, 0))
-	_rotor = Node3D.new()
-	_rotor.position = Vector3(0, 1.9, 0.3)
-	add_child(_rotor)
-	for k in 2:
-		var blade := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.55, 0.06, 14.0)
-		blade.mesh = bm
-		blade.material_override = dark
-		blade.rotation.y = k * PI * 0.5
-		_rotor.add_child(blade)
 	# longline and bucket
 	_line = MeshInstance3D.new()
 	var lm := CylinderMesh.new()
