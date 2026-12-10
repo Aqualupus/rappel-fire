@@ -113,6 +113,8 @@ func _process(_delta: float) -> void:
 				_say("Fire tower reports a smoke %s. Lightning strike, about %.1f ha, running %s." % [
 					_site_name, maxf(fire.burnt_ha(), 0.1), _run_dir()], 1)
 				_say("Your task: insert %s by rappel and contain the fire. Pick an insertion point on the map." % crew.callsign, 0)
+				if rating in ["Extreme", "Catastrophic"]:
+					_say("%s day: rap crews rarely go in on days like this, and a crew on its own seldom holds a fire this hot. Good luck." % rating, 1)
 				fx.marker("inc_site", site, "🔥 Lightning fire", Color(1.0, 0.55, 0.2), 26)
 				changed.emit()
 		"inbound", "ground":
@@ -340,6 +342,8 @@ func _end(won: bool, why: String) -> void:
 		"Crew: most tired at %d%%   ·   close calls: %d" % [int(fat * 100.0), crew.near_misses],
 		"Air: %s" % ("%d bucket drops, %s" % [air.drops, air._litres_text()] if air.requested else "none used"),
 	]
+	if crew.kit_lost:
+		report.append("Gear packs: LOST when the insertion site burnt over (-300)")
 	if won:
 		report.append("Score: %d" % score())
 	_say(why, 0 if won else 2)
@@ -360,6 +364,8 @@ func score() -> int:
 	for mb in crew.members:
 		fat = maxf(fat, mb.fat)
 	s -= 200.0 * maxf(fat - 0.7, 0.0) / 0.3
+	if crew.kit_lost:
+		s -= 300.0
 	s *= {"Moderate": 1.0, "High": 1.5, "Extreme": 2.5, "Catastrophic": 4.0}.get(rating, 1.0)
 	return maxi(int(s), 0)
 

@@ -22,10 +22,12 @@ BEACON = mat("heli_beacon", srgb(255, 30, 20), 0.0, 0.4, emit=(1.0, 0.05, 0.02))
 # ---- fuselage: nose at +Y, cabin floor at z -0.9, tail boom to y -8.5
 KEYS = [
     # y     cz     w     ht    hb    ex
-    (4.70, -0.40, 0.25, 0.12, 0.12, 2.0),
-    (4.55, -0.38, 1.00, 0.40, 0.42, 2.1),
-    (4.15, -0.30, 1.70, 0.62, 0.62, 2.3),
-    (3.65, -0.18, 2.15, 0.88, 0.78, 2.5),
+    # blunt, rounded nose: the belly line runs nearly flat to the front and
+    # the top slopes down to it (an earlier low, pointed tip looked hooked)
+    (4.48, -0.30, 0.40, 0.24, 0.30, 2.0),
+    (4.38, -0.28, 1.30, 0.50, 0.58, 2.2),
+    (4.08, -0.22, 1.95, 0.72, 0.70, 2.4),
+    (3.60, -0.12, 2.25, 0.92, 0.80, 2.6),
     (3.10, -0.02, 2.35, 1.12, 0.88, 2.7),
     (2.50,  0.08, 2.45, 1.22, 0.98, 3.0),
     (1.20,  0.10, 2.50, 1.20, 1.00, 3.2),
@@ -44,24 +46,37 @@ body = new_obj("Fuselage", loft(SECS, n=NR), col, [RED, WHITE, GLASS], subsurf=1
 
 def body_rule(y, a):
     if y is None:
-        return 0
+        return 1
     # windscreen: upper front between the nose cone and the roof
     if 2.40 < y < 3.85 and 25 < a < 155:
         return 2
-    # side windows (just above the flank line): cockpit door, sliding cabin
-    # door, aft cabin
+    # side windows (just above the flank line): cockpit door, sliding cabin door
     if a < 36 or 144 < a < 180:
-        if 1.35 < y < 2.30 or -1.30 < y < 0.75 or -2.20 < y < -1.70:
+        if 1.35 < y < 2.30 or -1.30 < y < 0.75:
             return 2
-    # white belly
-    if y > -3.2 and 200 < a < 340:
-        return 1
-    if -7.4 < y < -6.9:
-        return 1
-    return 0
+    return 1
 
 
 paint_loft(body, SECS, NR, body_rule)
+
+# Contractor-style scheme: white cabin, then red from a line slanting back
+# from the roof behind the cabin door down to the belly (red aft body, boom
+# and fin), with a thin red pinstripe just ahead of it. The mesh is cut along
+# those slanted planes first so the colour edges are straight, not stepped.
+SLANT = 0.64          # metres further back per metre lower
+bm = bmesh.new()
+bm.from_mesh(body.data)
+for off in (0.0, 0.22, 0.36):
+    bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:],
+                           plane_co=(0, -1.9 + off, 0.1), plane_no=(0, 1, -SLANT))
+for f in bm.faces:
+    if f.material_index == 2:
+        continue
+    c = f.calc_center_median()
+    d = c.y + 1.9 - SLANT * (c.z - 0.1)
+    f.material_index = 0 if (d < 0.0 or 0.22 < d < 0.36) else 1
+bm.to_mesh(body.data)
+bm.free()
 
 # engine and transmission fairing on the roof
 fair = new_obj("EngineFairing", loft(catmull([
@@ -109,14 +124,9 @@ blades.data.polygons.foreach_set("use_smooth", [True] * len(blades.data.polygons
 fin = new_obj("Fin", slab([(-7.35, 0.92), (-8.25, 2.55), (-8.92, 2.62), (-8.78, 0.92),
                             (-8.62, 0.36), (-7.95, 0.58)], 0.20), col, [RED, WHITE],
               smooth=False)
-paint(fin, lambda c, n: 1 if c.z > 2.25 else 0)
 stab = new_obj("Stabiliser", slab([(-1.55, -5.15), (1.55, -5.15), (1.55, -5.75),
                                     (-1.55, -5.75)], 0.09, axis="z", offset=0.70),
                col, [WHITE], smooth=False)
-for s in (-1, 1):
-    new_obj("Endplate%s" % ("R" if s > 0 else "L"),
-            slab([(-5.10, 0.45), (-5.10, 0.98), (-5.80, 0.95), (-5.80, 0.50)], 0.05,
-                 offset=1.55 * s), col, [WHITE], smooth=False)
 tube([(-0.22, -8.42, 2.02), (-0.42, -8.42, 2.02)], 0.12, 10, col, "TailGearbox", [METAL])
 trot = empty("TailRotor", col, (-0.48, -8.42, 2.02))
 tr_bm = airfoil(None, None, [

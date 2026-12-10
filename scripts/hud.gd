@@ -82,6 +82,15 @@ func setup(m: Node) -> void:
 	_style(info, 14)
 	panel.add_child(info)
 
+	# compass just left of the info panel, under the overlay buttons
+	var comp := Compass.new()
+	comp.anchor_left = 1.0
+	comp.anchor_right = 1.0
+	comp.offset_left = -500
+	comp.offset_top = 50
+	root.add_child(comp)
+	comp.setup(main)
+
 	var help := Label.new()
 	help.anchor_top = 1.0
 	help.anchor_bottom = 1.0

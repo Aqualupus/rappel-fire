@@ -36,6 +36,9 @@ const ATTACK_KW := 500.0        # hand tools knock down fire below this (suppres
 const LINE_PER_PERSON := 90.0   # m/h, light fuel, flat (doubled on a rappel firefighter's advice)
 const BURN_OFFSET := 12.0       # m from the line, on the fire side
 const STEP := 5.0               # s of sim time per work step
+const PACKS := 2                # gear packs lowered after the crew (water, saw fuel, rations, spares)
+const KIT_LOST_FATIGUE := 1.35  # x fatigue with the packs burnt (no spare water or rations)
+const KIT_LOST_CUT := 0.85      # x line rate with the packs burnt (no saw fuel, spare tools)
 
 var main: Node
 var data: TerrainData
@@ -57,6 +60,8 @@ var _last_t := 0.0
 var _warned := {}               # member index -> sim time of the last warning
 var _line_pts: Array = []       # finished control lines (draped), to check back-burn anchors
 var _mats := {}
+var packs: Array = []           # {node, pos, state: base|aboard|lower|ground|burnt}
+var kit_lost := false
 
 
 func setup(m: Node) -> void:
@@ -72,6 +77,16 @@ func setup(m: Node) -> void:
 		add_child(node)
 		members.append({"node": node, "pos": Vector3.INF, "fat": 0.0, "state": "base", "role": ROLES[i],
 			"name": NAMES[i], "phase": randf() * TAU, "moving": 0.0, "working": false})
+	for i in PACKS:
+		var pn := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.75, 0.55, 0.45)
+		pn.mesh = bm
+		pn.material_override = _mats.gear
+		pn.visible = false
+		pn.top_level = true
+		add_child(pn)
+		packs.append({"node": pn, "pos": Vector3.INF, "state": "base"})
 
 
 func reset() -> void:
@@ -91,6 +106,12 @@ func reset() -> void:
 		mb.fat = 0.0
 		mb.pos = Vector3.INF
 		mb.node.visible = false
+	kit_lost = false
+	for pk in packs:
+		pk.state = "base"
+		pk.pos = Vector3.INF
+		pk.node.visible = false
+		pk.node.material_override = _mats.gear
 	fx.clear_prefix("crew")
 	_last_t = fire.t_now
 
@@ -117,6 +138,9 @@ func board() -> void:
 	for mb in members:
 		mb.state = "aboard"
 		mb.node.visible = false
+	for pk in packs:
+		pk.state = "aboard"
+		pk.node.visible = false
 	task_text = "Aboard the helicopter"
 
 
@@ -125,6 +149,26 @@ func rappel_pose(i: int, p: Vector3) -> void:
 	mb.state = "rappel"
 	mb.pos = p
 	mb.node.visible = true
+
+
+func pack_pose(i: int, p: Vector3) -> void:
+	var pk: Dictionary = packs[i]
+	pk.state = "lower"
+	pk.pos = p
+	pk.node.visible = true
+	pk.node.global_position = p + Vector3(0, -0.3, 0)
+
+
+func pack_land(i: int, p: Vector3) -> void:
+	var pk: Dictionary = packs[i]
+	pk.state = "ground"
+	pk.erase("black")
+	pk.pos = Vector3(p.x, data.height_at(p.x, p.z), p.z)
+	pk.node.visible = true
+	pk.node.global_position = pk.pos + Vector3(0, 0.27, 0)
+	if i == PACKS - 1:
+		message.emit("%s: both gear packs on the ground." % callsign, 0)
+		fx.marker("crew_packs", pk.pos, "▣ Gear packs", Color(1.0, 0.75, 0.35), 18)
 
 
 func land(i: int, p: Vector3) -> void:
@@ -136,7 +180,7 @@ func land(i: int, p: Vector3) -> void:
 		trail = PackedVector3Array([head])
 		task_text = "On the ground"
 	if on_ground() == SIZE:
-		message.emit("%s: all five on the ground, ropes clear." % callsign, 0)
+		message.emit("%s: all five on the ground." % callsign, 0)
 
 
 # ---------------------------------------------------------------- orders
@@ -222,6 +266,8 @@ func _process(delta: float) -> void:
 		var pts := []
 		for mb in members:
 			pts.append(mb.pos if mb.state == "ground" else Vector3.INF)
+		for pk in packs:
+			pts.append(pk.pos if pk.state == "ground" else Vector3.INF)
 		fire.set_query(pts)
 	_animate(delta, dt)
 	if head != Vector3.INF:
@@ -442,6 +488,8 @@ func _fatigue(dt: float, act: String) -> void:
 	var per_h: float = {"rest": -0.15, "walk": 0.035, "work": 0.075, "burn": 0.05}[act]
 	if per_h > 0.0:
 		per_h *= heat * (1.0 + 0.015 * _slope_deg(head))
+		if kit_lost:
+			per_h *= KIT_LOST_FATIGUE
 	var tired := []
 	for i in members.size():
 		var mb: Dictionary = members[i]
@@ -468,6 +516,7 @@ func _follow_trail() -> void:
 func _check_safety() -> void:
 	if fire.crew_q.is_empty():
 		return
+	_check_packs()
 	var close := []
 	var nearest := 1e9
 	for i in members.size():
@@ -494,6 +543,28 @@ func _check_safety() -> void:
 		if nearest < 20.0:
 			near_misses += 1
 		message.emit("Fire within %d m of %s! Get them into the black or away from the fire." % [int(nearest), ", ".join(close)], 2)
+
+
+func _check_packs() -> void:
+	## The gear packs sit where they were lowered; if the fire runs over the
+	## insertion site they burn (a later mechanic will let the crew move them).
+	for k in packs.size():
+		var pk: Dictionary = packs[k]
+		var qi := SIZE + k
+		if pk.state != "ground" or qi >= fire.crew_q.size():
+			continue
+		var q: Dictionary = fire.crew_q[qi]
+		# packs put down in the black are safe: only a burn after they landed counts
+		if not pk.has("black"):
+			pk.black = q.burnt and not q.burning
+			continue
+		if q.burning or (q.burnt and not pk.black) or (q.near <= 5.0 and q.hot > 1500.0):
+			pk.state = "burnt"
+			pk.node.material_override = _mats.gear_burnt
+			if not kit_lost:
+				kit_lost = true
+				fx.marker("crew_packs", pk.pos, "▣ Gear packs (burnt)", Color(1.0, 0.35, 0.25), 18)
+				message.emit("The insertion site has burnt over: %s's gear packs are lost (water, saw fuel, rations, spares). The crew will tire faster and cut slower." % callsign, 2)
 
 
 # ---------------------------------------------------------------- terrain helpers
@@ -545,6 +616,8 @@ func _cut_rate(p: Vector3) -> float:
 		if members[k].state == "ground" and k > 0:
 			n += 1
 	var per_h := n * LINE_PER_PERSON * fuel * exp(-0.02 * _slope_deg(p)) * (1.0 - 0.5 * _fat_avg())
+	if kit_lost:
+		per_h *= KIT_LOST_CUT
 	return per_h / 3600.0
 
 
@@ -628,7 +701,8 @@ static func _dist_text(m: float) -> String:
 func _make_mats() -> void:
 	var defs := {"shirt": Color(0.95, 0.72, 0.08), "pants": Color(0.20, 0.27, 0.17), "helmet": Color(0.97, 0.80, 0.10),
 		"lead_helmet": Color(0.95, 0.95, 0.93), "skin": Color(0.78, 0.58, 0.46), "pack": Color(0.25, 0.26, 0.24),
-		"tool": Color(0.35, 0.30, 0.25), "torch": Color(0.75, 0.10, 0.08), "hurt": Color(0.9, 0.1, 0.1)}
+		"tool": Color(0.35, 0.30, 0.25), "torch": Color(0.75, 0.10, 0.08), "hurt": Color(0.9, 0.1, 0.1),
+		"gear": Color(0.85, 0.30, 0.08), "gear_burnt": Color(0.07, 0.06, 0.05)}
 	for k in defs:
 		var m := StandardMaterial3D.new()
 		m.albedo_color = defs[k]

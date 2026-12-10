@@ -113,11 +113,12 @@ new_obj("TailBlades", tr_bm, col, [DARK], parent=trot)
 # ---- skids
 for s in (-1, 1):
     tag = "R" if s > 0 else "L"
-    tube([(1.05 * s, 2.05, -1.38), (1.05 * s, 1.85, -1.56), (1.05 * s, 1.50, -1.62),
-          (1.05 * s, -1.35, -1.62), (1.05 * s, -1.50, -1.58)], 0.06, 8, col, "Skid" + tag, [DARK])
+    # low skids: the Squirrel sits close to the ground
+    tube([(1.05 * s, 2.00, -1.20), (1.05 * s, 1.82, -1.36), (1.05 * s, 1.50, -1.40),
+          (1.05 * s, -1.35, -1.40), (1.05 * s, -1.50, -1.36)], 0.06, 8, col, "Skid" + tag, [DARK])
     for y in (0.95, -0.85):
-        tube([(1.05 * s, y, -1.60), (1.00 * s, y, -1.25), (0.80 * s, y, -0.85),
-              (0.55 * s, y, -0.66), (0.0, y, -0.60)], 0.05, 8, col, "Cross%s%d" % (tag, int(y > 0)), [DARK])
+        tube([(1.05 * s, y, -1.38), (1.00 * s, y, -1.10), (0.80 * s, y, -0.80),
+              (0.55 * s, y, -0.65), (0.0, y, -0.60)], 0.05, 8, col, "Cross%s%d" % (tag, int(y > 0)), [DARK])
 
 empty("Hook", col, (0, -0.35, -0.80))
 

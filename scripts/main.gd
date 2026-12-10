@@ -27,7 +27,9 @@ extends Node3D
 ##   --shadowsplits=2|4 --shadowmul=K   test shadow cascades / distance (K x camera distance)
 ##   --hide=smoke,flames,shadows,ssao,glow,ghost,lines   test: switch effects off (with --fpslog)
 ##   --fpsat=H                with --fpslog: fast-forward to hour H first
-##   --camheli=dist,yaw,pitch chase view of the rap machine mid-rappel (with --autoplay)
+##   --burnpacks              test: light a fire beside the gear packs once they're down
+##   --camheli=dist,yaw,pitch chase view of the rap machine mid-rappel (with --autoplay);
+##                            --helistep=N picks the insertion step (2 = second pair, 6 = first pack)
 ##   --camair=dist,yaw,pitch  chase view of the bucket heli on its next drop run (--airstate=dip for the dip)
 ##   --wetline=x1,z1,x2,z2[;...] or head   lay bucket loads along these lines (--wetat=H hours in; --nodry: never dries)
 
@@ -378,6 +380,14 @@ func _print_fire() -> void:
 		w.temp, w.rh, Weather.compass(w.dir), w.wind, w.ffdi])
 
 
+func _heli_shot_t(i: int) -> float:
+	var st: Dictionary = Helicopter.STEPS[i]
+	match st.k:
+		"pair", "single": return Helicopter.HOOKUP + Helicopter.DESCENT * 0.5
+		"pack": return Helicopter.PACK_RIG + Helicopter.PACK_DESCENT * 0.5
+	return st.get("t", 10.0) * 0.5
+
+
 func _shoot(path: String) -> void:
 	for i in 30:
 		await get_tree().process_frame
@@ -451,9 +461,10 @@ func _shoot(path: String) -> void:
 		# chase view of the rap machine with the second pair on the ropes
 		var v: PackedFloat64Array = str(args.camheli).split_floats(",")
 		var hg := 0
-		while hg < 40000 and not (heli.state == "rappel" and heli.pair == 1 and heli.timer > Helicopter.HOOKUP + 15.0):
+		var want_si := int(args.get("helistep", 2))
+		while hg < 60000 and not (heli.state == "hover" and heli.si == want_si and heli.timer > _heli_shot_t(want_si)):
 			hg += 1
-			fire.speed_i = 1 if heli.state in ["hover", "rappel"] else 3
+			fire.speed_i = 1 if heli.state == "hover" and heli.si >= want_si - 1 else 3
 			hud._set_speed(fire.speed_i)
 			await get_tree().process_frame
 		fire.speed_i = 0
@@ -468,6 +479,16 @@ func _shoot(path: String) -> void:
 		if trees: trees.update_view(rig.cam.global_position, hp)
 		for i in 60:
 			await get_tree().process_frame
+	if args.has("burnpacks"):
+		# test: light a fire on the gear packs once they're down and see them lost
+		while crew.packs[Crew.PACKS - 1].state != "ground":
+			fire.speed_i = 3
+			await get_tree().process_frame
+		fire.ignite_at(crew.packs[0].pos + Vector3(0, 0, -25), 0)
+		fire.turbo_to = fire.t_now + 1800.0
+		while fire.t_now < fire.turbo_to:
+			await get_tree().process_frame
+		print("packs: ", crew.packs.map(func(pk): return pk.state), " kit_lost=", crew.kit_lost, " q=", fire.crew_q.slice(Crew.SIZE, Crew.SIZE + 2))
 	if args.has("camcrew") and crew.head != Vector3.INF:
 		var spread := PackedStringArray()
 		for mb in crew.members:

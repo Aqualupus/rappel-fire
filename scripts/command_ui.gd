@@ -90,8 +90,12 @@ func setup(m: Node) -> void:
 	br.add_child(sp)
 	rating_pick = OptionButton.new()
 	rating_pick.focus_mode = Control.FOCUS_NONE
+	# Rap crews go in on Moderate to High days; Extreme is a long shot. They
+	# never go in on Catastrophic days (that waits for ground crews).
 	for k in Weather.KINDS:
-		rating_pick.add_item(k + " day")
+		if k == "Catastrophic":
+			continue
+		rating_pick.add_item(k + " day" + (" (hard)" if k == "Extreme" else ""))
 	rating_pick.select(1)
 	br.add_child(rating_pick)
 	var ni := Button.new()
@@ -441,8 +445,16 @@ func _refresh_live() -> void:
 		var hs := ""
 		match h.state:
 			"spinup": hs = "Helicopter starting up, over the fire in %d min" % int(h.eta / 60.0)
-			"outbound": hs = "Helicopter inbound, %d min" % int(h.eta / 60.0)
-			"hover", "rappel": hs = "Rappelling: %d of %d down" % [c.on_ground(), Crew.SIZE]
+			"outbound": hs = "Helicopter inbound, %d min" % int(maxf(h.eta - Helicopter.RECON, 0.0) / 60.0)
+			"recon": hs = "Helicopter doing a lap of the fire"
+			"approach": hs = "Helicopter coming to the hover"
+			"hover":
+				var packs := 0
+				for pk in c.packs:
+					if pk.state == "ground":
+						packs += 1
+				hs = "Rappelling: %d of %d down" % [c.on_ground(), Crew.SIZE] if c.on_ground() < Crew.SIZE \
+					else "Lowering gear packs: %d of %d down" % [packs, Crew.PACKS]
 		crew_lbl.text = "%s  ·  %s" % [c.callsign, hs if hs != "" else "%d on the ground" % c.on_ground()]
 		air_lbl.text = main.air.status_text()
 		air_btn.visible = not main.air.requested
