@@ -7,11 +7,10 @@ extends Node3D
 ## the terrain shader paints the canopy.
 
 const TILE := 240.0          # metres
-const NEAR_END := 520.0      # full meshes up to here (tile-centre distance)
-const FAR_END := 3200.0      # card trees up to here
-const KEEP := FAR_END + 400.0
+var near_end := 520.0        # full meshes up to here (tile-centre distance); set_detail() changes these
+var far_end := 3200.0        # card trees up to here
 const BUILD_BUDGET_MS := 5.0
-const SHADOW_END := 420.0     # only tiles this close (centre to camera) cast tree shadows
+var shadow_end := 420.0       # only tiles this close (centre to camera) cast tree shadows
 const MAX_ALT := 3500.0      # above this the sand-table view needs no trees
 
 enum { ASH, STRINGY, WHITEGUM, SNOWGUM, FERN, SHRUB, STAG }  # same order as TreeBuilder
@@ -92,9 +91,26 @@ func setup(d: TerrainData) -> void:
 		far_mesh[arch] = fm
 		lod_mats.append(mat)
 	for m in lod_mats:
-		m.set_shader_parameter("lod_dist", NEAR_END)
-		m.set_shader_parameter("far_end", FAR_END)
+		m.set_shader_parameter("lod_dist", near_end)
+		m.set_shader_parameter("far_end", far_end)
 	print("TreeField: meshes + impostors built in %d ms" % (Time.get_ticks_msec() - t0))
+
+
+func set_detail(near: float, far: float, shadow: float) -> void:
+	## Graphics setting: new draw distances. Tiles are rebuilt around the camera.
+	if is_equal_approx(near, near_end) and is_equal_approx(far, far_end) and is_equal_approx(shadow, shadow_end):
+		return
+	near_end = near
+	far_end = far
+	shadow_end = shadow
+	for m in lod_mats:
+		m.set_shader_parameter("lod_dist", near_end)
+		m.set_shader_parameter("far_end", far_end)
+	for key in tiles:
+		tiles[key].queue_free()
+	tiles.clear()
+	trees_total = 0
+	_shadow_at = Vector2(INF, INF)
 
 
 func _set_shadows(node: Node3D, on: bool) -> void:
@@ -110,7 +126,7 @@ func update_view(cam_pos: Vector3, ground_focus: Vector3) -> void:
 	if cam_xz.distance_to(_shadow_at) > 30.0:
 		_shadow_at = cam_xz
 		for key in tiles:
-			_set_shadows(tiles[key], _tile_centre(key).distance_to(cam_xz) <= SHADOW_END)
+			_set_shadows(tiles[key], _tile_centre(key).distance_to(cam_xz) <= shadow_end)
 	focus = Vector3(cam_pos.x, 0, cam_pos.z).lerp(ground_focus, 0.3)
 	cam_alt = cam_pos.y - data.height_at(cam_pos.x, cam_pos.z)
 	visible = cam_alt < MAX_ALT
@@ -123,21 +139,21 @@ func _process(_dt: float) -> void:
 		return
 	# drop far tiles
 	for key in tiles.keys():
-		if _tile_centre(key).distance_to(Vector2(focus.x, focus.z)) > KEEP:
+		if _tile_centre(key).distance_to(Vector2(focus.x, focus.z)) > (far_end + 400.0):
 			trees_total -= tiles[key].get_meta("n")
 			tiles[key].queue_free()
 			tiles.erase(key)
 	# build missing tiles, nearest first, within a time budget
 	var want: Array[Vector2i] = []
 	var c := Vector2i(int(focus.x / TILE), int(focus.z / TILE))
-	var r := int(ceil(FAR_END / TILE)) + 1
+	var r := int(ceil(far_end / TILE)) + 1
 	var sz := data.size_m()
 	for ty in range(c.y - r, c.y + r + 1):
 		for tx in range(c.x - r, c.x + r + 1):
 			var k := Vector2i(tx, ty)
 			if tiles.has(k) or tx < 0 or ty < 0 or tx * TILE >= sz.x or ty * TILE >= sz.y:
 				continue
-			if _tile_centre(k).distance_to(Vector2(focus.x, focus.z)) <= FAR_END + TILE * 0.7:
+			if _tile_centre(k).distance_to(Vector2(focus.x, focus.z)) <= far_end + TILE * 0.7:
 				want.append(k)
 	if want.is_empty():
 		return
@@ -157,14 +173,14 @@ func is_settled() -> bool:
 func _missing_count() -> int:
 	var n := 0
 	var c := Vector2i(int(focus.x / TILE), int(focus.z / TILE))
-	var r := int(ceil(FAR_END / TILE)) + 1
+	var r := int(ceil(far_end / TILE)) + 1
 	var sz := data.size_m()
 	for ty in range(c.y - r, c.y + r + 1):
 		for tx in range(c.x - r, c.x + r + 1):
 			var k := Vector2i(tx, ty)
 			if tx < 0 or ty < 0 or tx * TILE >= sz.x or ty * TILE >= sz.y:
 				continue
-			if not tiles.has(k) and _tile_centre(k).distance_to(Vector2(focus.x, focus.z)) <= FAR_END + TILE * 0.7:
+			if not tiles.has(k) and _tile_centre(k).distance_to(Vector2(focus.x, focus.z)) <= far_end + TILE * 0.7:
 				n += 1
 	return n
 
@@ -262,7 +278,7 @@ func _build_tile(k: Vector2i) -> void:
 		var near := MultiMeshInstance3D.new()
 		near.multimesh = _mm(near_mesh[arch][key % 8], arr)
 		# the shader does the per-tree switch; node ranges only drop far-off tiles
-		near.visibility_range_end = (300.0 if small else NEAR_END + 120.0) + TILE
+		near.visibility_range_end = (300.0 if small else near_end + 120.0) + TILE
 		near.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if not small:
 			casters.append(near)
@@ -274,13 +290,13 @@ func _build_tile(k: Vector2i) -> void:
 	for arch in far_bufs:
 		var far := MultiMeshInstance3D.new()
 		far.multimesh = _mm(far_mesh[arch], far_bufs[arch])
-		far.visibility_range_begin = maxf(NEAR_END - 120.0 - TILE, 0.0)
-		far.visibility_range_end = FAR_END + 300.0 + TILE
+		far.visibility_range_begin = maxf(near_end - 120.0 - TILE, 0.0)
+		far.visibility_range_end = far_end + 300.0 + TILE
 		far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		node.add_child(far)
 	node.set_meta("n", n)
 	node.set_meta("casters", casters)
-	_set_shadows(node, _tile_centre(k).distance_to(Vector2(cam_xz.x, cam_xz.y)) <= SHADOW_END)
+	_set_shadows(node, _tile_centre(k).distance_to(Vector2(cam_xz.x, cam_xz.y)) <= shadow_end)
 	trees_total += n
 	add_child(node)
 	tiles[k] = node

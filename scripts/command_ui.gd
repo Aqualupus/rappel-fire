@@ -106,6 +106,8 @@ func setup(m: Node) -> void:
 	ni.focus_mode = Control.FOCUS_NONE
 	ni.pressed.connect(_new_incident)
 	br.add_child(ni)
+	if main.menu:
+		rating_pick.visible = false   # the setup screen picks the weather
 
 	# --- crew panel (bottom centre)
 	crew_panel = _panel(root)
@@ -271,6 +273,12 @@ func setup(m: Node) -> void:
 	keep.focus_mode = Control.FOCUS_NONE
 	keep.pressed.connect(func(): result_panel.visible = false)
 	rr.add_child(keep)
+	if main.menu:
+		var tt := Button.new()
+		tt.text = "Title screen"
+		tt.focus_mode = Control.FOCUS_NONE
+		tt.pressed.connect(main.enter_title)
+		rr.add_child(tt)
 
 	inc.changed.connect(_refresh)
 	_refresh()
@@ -294,8 +302,21 @@ func _style(l: Label, size: int, col := Color(1, 1, 1)) -> void:
 	l.add_theme_constant_override("outline_size", 4)
 
 
+func set_resources(heli: bool, tankers: bool) -> void:
+	## Hide the controls for aircraft the incident setup left out.
+	air_chk.button_pressed = heli
+	air_chk.visible = heli
+	air_btn.get_parent().visible = heli
+	load_btn.get_parent().visible = tankers
+	tool_btns["drop"].visible = heli
+	tool_btns["bomb"].visible = tankers
+
+
 func _new_incident() -> void:
 	result_panel.visible = false
+	if main.menu:
+		main.open_setup()
+		return
 	_pick_tool("")
 	inc.start(Weather.KINDS[rating_pick.selected], randi() % 100000)
 

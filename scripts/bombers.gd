@@ -42,6 +42,7 @@ var fire: FireSim
 var crew: Crew
 var fx: LineFx
 var requested := false
+var available := true          # off when the incident setup leaves the tankers out
 var kind := "retardant"         # load for new tasking: "water" (water/foam) or "retardant"
 var segs: Array = []            # {a, b, kind}
 var seg_i := 0
@@ -83,6 +84,9 @@ func reset() -> void:
 
 
 func request() -> void:
+	if not available:
+		_say_once("na", "The air tankers aren't available for this incident.", 1)
+		return
 	if requested:
 		return
 	requested = true
@@ -96,6 +100,9 @@ func request() -> void:
 
 func task(pts: PackedVector3Array) -> void:
 	## A path is cut into ~150 m loads worked in turn; a point gets one load laid into the wind through it.
+	if not available:
+		request()   # says it isn't available
+		return
 	if pts.is_empty():
 		return
 	if not requested:

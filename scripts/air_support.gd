@@ -41,6 +41,7 @@ var crew: Crew
 var fx: LineFx
 var state := "base"            # base, spinup, to_source, dip, to_target, run, hold, rtb, refuel, standby, stood_down
 var requested := false
+var available := true          # off when the incident setup leaves the heli out
 var loaded := false
 var segs: Array = []           # [a, b] drop runs, worked in turn
 var seg_i := 0
@@ -97,6 +98,9 @@ func reset() -> void:
 
 
 func request() -> void:
+	if not available:
+		_say_once("na", "%s isn't available for this incident." % CALLSIGN, 1)
+		return
 	if requested:
 		return
 	requested = true
@@ -112,6 +116,9 @@ func request() -> void:
 
 func task(pts: PackedVector3Array) -> void:
 	## A point: drops into the wind through it. A path: worked as ~50 m runs from its start.
+	if not available:
+		request()   # says it isn't available
+		return
 	if pts.is_empty():
 		return
 	if not requested:

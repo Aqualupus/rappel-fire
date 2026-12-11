@@ -12,6 +12,11 @@ extends Node3D
 ##   --fire=x,z[;x,z]         light fires at these world positions
 ##   --ff=H                   fast-forward the sim H hours before the shot
 ##   --firemap=<png>          also save the arrival-time map of the fire
+##   (no args)                title menu over a flyover; any arg below skips the menu (--menu forces it)
+##   --setup[=code]           test (with --menu): open the incident setup screen, filled in from an incident code
+##   --settings[=tab]         test (with --menu): open the settings screen on tab 0-3
+##   --settingstest           test (with --menu): fps per graphics preset on the title, then setting toggles
+##   --menutest               test (with --menu): walk title -> incident -> pause -> title -> sandbox, printing states
 ##   --sandbox                free play instead of an incident
 ##   --incident=High          incident on a generated day of this rating (with --seed)
 ##   --autoplay=R             test: insert the crew upwind and cut a ring of radius R m around the fire
@@ -50,6 +55,8 @@ var air: AirSupport
 var bombers: Bombers
 var incident: Incident
 var cmd: CommandUi
+var menu: MenuRoot
+var menu_mode := false
 var _auto_r := 0.0
 var sun: DirectionalLight3D
 var shadow_mul := 2.5             # shadow distance as a multiple of the camera distance
@@ -61,6 +68,13 @@ var args := {}
 
 func _ready() -> void:
 	_parse_args()
+	menu_mode = args.is_empty() or args.has("menu")
+	if menu_mode:
+		menu = MenuRoot.new()
+		add_child(menu)
+		menu.setup(self)
+		await get_tree().process_frame   # let the loading cover draw before the heavy loads
+		await get_tree().process_frame
 	data = TerrainData.new()
 	data.load_all()
 
@@ -79,8 +93,7 @@ func _ready() -> void:
 	fire = FireSim.new()
 	add_child(fire)
 	await fire.setup(data, weather)
-	if args.has("hour"):
-		fire.set_time((float(args.hour) - Weather.START_HOUR) * 3600.0)
+	fire.set_time((float(args.get("hour", Incident.DEFAULT_HOUR)) - Weather.START_HOUR) * 3600.0)
 	fx = FireFx.new()
 	add_child(fx)
 	fx.setup(self)
@@ -112,12 +125,33 @@ func _ready() -> void:
 	incident = Incident.new()
 	add_child(incident)
 	incident.setup(self)
-	if not args.has("sandbox"):
+	GameSettings.apply_all(self)
+	if menu_mode or not args.has("sandbox"):
 		cmd = CommandUi.new()
 		add_child(cmd)
 		cmd.setup(self)
 		hud.set_sandbox(false)
-		incident.start(str(args.get("incident", "High")), int(args.get("seed", randi() % 100000)))
+		if not menu_mode:
+			incident.start(str(args.get("incident", "High")), int(args.get("seed", randi() % 100000)))
+	if menu_mode:
+		enter_title()
+		if args.has("pausemenu"):
+			start_incident({"seed": 7})
+			await get_tree().create_timer(1.0).timeout
+			menu.open_pause()
+		if args.has("menutest"):
+			_menu_test()
+		if args.has("settingstest"):
+			_settings_test()
+		if args.has("settings"):
+			# test (with --menu): open settings on a tab (--settings=1 gameplay, 2 controls, 3 audio)
+			menu.open_settings()
+			if args.settings is String:
+				(menu.settings_screen.find_children("*", "TabContainer", true, false)[0] as TabContainer).current_tab = int(args.settings)
+		if args.has("setup"):
+			# test: open the setup screen, optionally from an incident code (--setup=RF-...)
+			var c := SetupScreen.decode(str(args.setup), Weather.recorded_days(), data) if args.setup is String else {}
+			open_setup(c)
 
 	if args.has("cam"):
 		var v: PackedFloat64Array = args.cam.split_floats(",")
@@ -392,12 +426,170 @@ func _update_sun(hour: float) -> void:
 		fx.set_daylight(daylight)
 
 
+# ---------------------------------------------------------------- front end
+
+func _play_ui(hud_on: bool, cmd_on: bool, rig_on := hud_on) -> void:
+	hud.visible = hud_on
+	hud.process_mode = Node.PROCESS_MODE_INHERIT if hud_on else Node.PROCESS_MODE_DISABLED
+	if cmd:
+		cmd.visible = cmd_on
+		cmd.process_mode = Node.PROCESS_MODE_INHERIT if cmd_on else Node.PROCESS_MODE_DISABLED
+	# the title drives the camera itself
+	rig.process_mode = Node.PROCESS_MODE_INHERIT if rig_on else Node.PROCESS_MODE_DISABLED
+
+
+func enter_title() -> void:
+	## Title screen: no incident, a demo fire burning on a spur west of Mt Buller.
+	get_tree().paused = false
+	_play_ui(false, false)
+	if cmd:
+		cmd._pick_tool("")
+	hud.ignite_btn.button_pressed = false
+	incident.stop()
+	set_overlay(0)
+	terrain.contours = false
+	terrain.grid_km = false
+	weather.generate("High", 7)
+	fire.reset_fire(true)
+	fire.set_time((MenuRoot.DEMO_HOUR - Weather.START_HOUR) * 3600.0)
+	fire.ignite_at(MenuRoot.DEMO_FIRE)
+	fire.turbo_to = fire.t_now + MenuRoot.DEMO_PRERUN
+	fire.speed_i = 1
+	menu.show_title()
+
+
+func open_setup(c := {}) -> void:
+	## Incident setup over the sand table: no fire burning, the camera free to look around.
+	get_tree().paused = false
+	_play_ui(false, false, true)
+	cmd._pick_tool("")
+	incident.stop()
+	fire.reset_fire(true)
+	fire.speed_i = 0
+	set_overlay(0)
+	if c.is_empty():
+		c = SetupScreen.load_last()
+		c.erase("site")   # a picked spot is for "Continue"; a new setup starts random
+		c.seed = randi() % 100000
+	var ctr := data.centre()
+	rig.look_at_point(ctr + Vector3(-6500.0, 0, 1500.0), 34000.0, 0.0, deg_to_rad(-68.0))
+	menu.show_setup(c)
+
+
+func start_incident(c: Dictionary) -> void:
+	c = Incident.full_cfg(c)
+	SetupScreen.save_last(c)
+	_play_ui(true, true)
+	hud.set_sandbox(false)
+	menu._show("play")
+	cmd._pick_tool("")
+	cmd.result_panel.visible = false
+	incident.start_cfg(c)
+
+
+func restart_incident() -> void:
+	cmd._pick_tool("")
+	incident.start_cfg(incident.cfg)
+
+
+func start_sandbox() -> void:
+	_play_ui(true, false)
+	incident.stop()
+	hud.set_sandbox(true)
+	menu._show("play")
+	new_day("High")
+	rig.look_at_point(data.centre(), 40000.0, 0.0, deg_to_rad(-62.0))
+	hud._set_speed(2)
+
+
+func _menu_test() -> void:
+	## test: walk the menu flow with fake key presses and print each state
+	var esc := func():
+		var e := InputEventKey.new()
+		e.keycode = KEY_ESCAPE
+		e.pressed = true
+		Input.parse_input_event(e)
+		for i in 3:
+			await get_tree().process_frame
+	var say := func(what: String):
+		print("menutest %-22s menu=%s paused=%s inc=%s hud=%s cmd=%s speed=%d" % [what, menu.mode, get_tree().paused,
+			incident.state, hud.visible, cmd.visible, fire.speed_i])
+	await get_tree().create_timer(3.0).timeout
+	say.call("title")
+	open_setup(SetupScreen.decode("RF-20090207-321-14-H-1680x1060", Weather.recorded_days(), data))
+	await get_tree().create_timer(1.0).timeout
+	say.call("setup")
+	print("menutest code ", SetupScreen.encode(menu.setup_screen.cfg, Weather.recorded_days()), "  |  ", SetupScreen.summary(menu.setup_screen.cfg))
+	print("menutest bad site: ", incident.site_check(Vector3(100, 0, 100)), " | ", incident.site_check(Vector3(16800, 0, 10600)))
+	start_incident(menu.setup_screen.cfg)
+	await get_tree().create_timer(1.0).timeout
+	say.call("new incident")
+	print("menutest started: rating=%s site=%s strike=%s heli=%s tankers=%s drop_btn=%s bomb_btn=%s weather=%s" % [incident.rating,
+		incident.site, Weather.clock(Weather.START_HOUR + fire.first_ignition / 3600.0), air.available, bombers.available,
+		cmd.tool_btns["drop"].visible, cmd.tool_btns["bomb"].visible, weather.title])
+	print("menutest last saved: ", SetupScreen.summary(SetupScreen.load_last()))
+	cmd._pick_tool("cut")
+	await esc.call()
+	say.call("esc with tool (" + cmd.tool + ")")
+	await esc.call()
+	say.call("esc -> pause")
+	await esc.call()
+	say.call("esc -> resume")
+	await esc.call()
+	menu._on_restart()
+	say.call("restart")
+	await esc.call()
+	menu._on_to_title()
+	await get_tree().process_frame
+	say.call("quit to title")
+	await esc.call()
+	say.call("esc on title")
+	start_sandbox()
+	await get_tree().process_frame
+	say.call("sandbox")
+	await esc.call()
+	say.call("esc in sandbox")
+	menu.resume()
+	say.call("resume")
+	get_tree().quit()
+
+
+func _settings_test() -> void:
+	## test: each graphics preset on the title flyover (fps over 4 s), then the gameplay toggles. Doesn't save.
+	await get_tree().create_timer(8.0).timeout
+	for p in GameSettings.PRESETS:
+		GameSettings.set_preset(p, self)
+		await get_tree().create_timer(3.0).timeout
+		var f0 := Engine.get_frames_drawn()
+		var t0 := Time.get_ticks_msec()
+		await get_tree().create_timer(4.0).timeout
+		var fps := (Engine.get_frames_drawn() - f0) * 1000.0 / (Time.get_ticks_msec() - t0)
+		print("settingstest %-7s fps %.0f  trees %d  shadows %s msaa %d scale %.2f" % [p, fps, trees.trees_total,
+			sun.shadow_enabled, get_viewport().msaa_3d, get_viewport().scaling_3d_scale])
+	GameSettings.set_value("shadows", 0, self)
+	print("settingstest custom -> preset=%s shadows=%s" % [GameSettings.get_value("preset"), sun.shadow_enabled])
+	GameSettings.set_preset("High", self)
+	start_incident({"seed": 7})
+	await get_tree().create_timer(1.0).timeout
+	GameSettings.set_value("ghosts", false, self)
+	var off: Variant = crew.members[1].node.find_children("*", "MeshInstance3D", true, false).filter(func(m): return m.has_meta("ghost"))[0].material_overlay
+	GameSettings.set_value("ghosts", true, self)
+	var on: Variant = crew.members[1].node.find_children("*", "MeshInstance3D", true, false).filter(func(m): return m.has_meta("ghost"))[0].material_overlay
+	print("settingstest ghosts off=%s on=%s" % [off, on != null])
+	GameSettings.set_value("dispatch_speed", 2, self)
+	incident.set_insertion(incident.site + Vector3(400, 0, 0))
+	incident.dispatch()
+	print("settingstest dispatch speed_i=%d (want 2)" % fire.speed_i)
+	GameSettings.load_file()
+	get_tree().quit()
+
+
 func new_day(kind: String) -> void:
 	## kind: a generated rating from Weather.KINDS, or a recorded day's file path.
 	if kind in Weather.KINDS or not weather.load_csv(kind):
 		weather.generate(kind if kind in Weather.KINDS else "Extreme", randi() % 10000)
 	fire.reset_fire()
-	fire.set_time(0.0)
+	fire.set_time((Incident.DEFAULT_HOUR - Weather.START_HOUR) * 3600.0)
 
 
 func set_overlay(n: int) -> void:

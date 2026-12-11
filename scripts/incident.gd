@@ -18,6 +18,7 @@ const DEAD_R := 2                # cells (20 m): an edge is "dead" with no heat 
 const HOLD := 1800.0            # s a containment has to hold
 const ESCAPE_HA := {"Moderate": 60.0, "High": 40.0, "Extreme": 25.0, "Catastrophic": 25.0}
 const END_HOUR := 22.0
+const DEFAULT_HOUR := 11.0      # strike time when the setup doesn't say
 const CHECK_EVERY := 60.0       # sim s between containment checks
 const MARGIN := 40              # cells around the fire box to look for open fuel
 
@@ -33,6 +34,7 @@ var fx: LineFx
 var state := "none"             # none, prerun, brief, inbound, ground, won, lost
 var rating := "High"
 var seed_ := 1
+var cfg := {}                   # the setup this incident was started from (see start_cfg)
 var site := Vector3.INF
 var insert_at := Vector3.INF
 var contained_since := -1.0
@@ -74,11 +76,38 @@ func setup(m: Node) -> void:
 
 
 func start(r: String, s: int) -> void:
-	rating = r
-	seed_ = s
-	main.weather.generate(r, s)
+	start_cfg({"weather": r, "seed": s})
+
+
+static func full_cfg(c: Dictionary) -> Dictionary:
+	## Fill in the defaults. weather: a rating from Weather.KINDS or a recorded day's file path;
+	## site: Vector3.INF = random remote strike from the seed; hour: strike time.
+	var o := {"weather": "High", "seed": 1, "hour": DEFAULT_HOUR, "site": Vector3.INF, "heli": true, "tankers": true}
+	o.merge(c, true)
+	return o
+
+
+static func rating_of(w: Weather) -> String:
+	## The rating a recorded day counts as: its day-1 peak.
+	var r: String = Weather.rating(w.day_max_ffdi(1))[0]
+	return "Moderate" if r == "No Rating" else r
+
+
+func start_cfg(c: Dictionary) -> void:
+	cfg = full_cfg(c)
+	seed_ = int(cfg.seed)
+	if str(cfg.weather) in Weather.KINDS or not main.weather.load_csv(str(cfg.weather)):
+		rating = str(cfg.weather) if str(cfg.weather) in Weather.KINDS else "High"
+		main.weather.generate(rating, seed_)
+	else:
+		rating = rating_of(main.weather)
 	fire.reset_fire(true)
-	fire.set_time(0.0)
+	fire.set_time((float(cfg.hour) - Weather.START_HOUR) * 3600.0)
+	air.available = bool(cfg.heli)
+	bombers.available = bool(cfg.tankers)
+	air_on_dispatch = bool(cfg.heli)
+	if main.cmd:
+		main.cmd.set_resources(bool(cfg.heli), bool(cfg.tankers))
 	crew.reset()
 	crew.callsign = Crew.RAP_CALLSIGNS.pick_random()
 	heli.reset()
@@ -93,7 +122,7 @@ func start(r: String, s: int) -> void:
 	outcome = ""
 	insert_at = Vector3.INF
 	_down_t = -1.0
-	site = _pick_site(s)
+	site = cfg.site if cfg.site is Vector3 and cfg.site != Vector3.INF else _pick_site(seed_)
 	_site_name = _place_name(site)
 	fire.ignite_at(site, 0)
 	fire.speed_i = 0
@@ -103,6 +132,23 @@ func start(r: String, s: int) -> void:
 	state = "prerun"
 	_next_check = PRERUN + CHECK_EVERY
 	main.rig.look_at_point(site, 3500.0, main.rig.yaw, deg_to_rad(-55.0))
+	changed.emit()
+
+
+func stop() -> void:
+	## No incident running (title screen, free play).
+	crew.reset()
+	heli.reset()
+	air.reset()
+	bombers.reset()
+	fx.clear_prefix("inc")
+	messages.clear()
+	report.clear()
+	contained = false
+	outcome = ""
+	insert_at = Vector3.INF
+	site = Vector3.INF
+	state = "none"
 	changed.emit()
 
 
@@ -158,8 +204,8 @@ func dispatch() -> void:
 		air.request()
 	_dispatched_t = fire.t_now
 	state = "inbound"
-	fire.speed_i = 3
-	main.hud._set_speed(3)
+	fire.speed_i = int(GameSettings.get_value("dispatch_speed"))
+	main.hud._set_speed(fire.speed_i)
 	changed.emit()
 
 
@@ -379,9 +425,12 @@ func score() -> int:
 
 func _on_message(text: String, level: int) -> void:
 	_say(text, level)
-	if level >= 2 and fire.speed_i > 1 and state != "won" and state != "lost":
-		fire.speed_i = 1
-		main.hud._set_speed(1)
+	if level >= 2 and state != "won" and state != "lost":
+		# urgent call: drop to real time, or pause if the player asked for that
+		var to := 0 if GameSettings.get_value("pause_urgent") else 1
+		if fire.speed_i > to:
+			fire.speed_i = to
+			main.hud._set_speed(to)
 
 
 func _say(text: String, level: int) -> void:
@@ -457,6 +506,26 @@ func _road_blocks() -> void:
 	_road_far.resize(bw * bh)
 	for i in dist.size():
 		_road_far[i] = 1 if dist[i] >= 12 else 0
+
+
+func site_check(p: Vector3) -> String:
+	## Why a hand-picked strike site won't do, or "" if it's fine.
+	var c := data.cell_of(p)
+	if not data.in_map(c):
+		return "That's off the map."
+	var sz := data.size_m()
+	if p.x < 1500.0 or p.z < 1500.0 or p.x > sz.x - 1500.0 or p.z > sz.y - 1500.0:
+		return "Too close to the edge of the map: pick a spot at least 1.5 km in."
+	var i := c.y * data.width + c.x
+	var code := data.cover[i * 4]
+	if not fire.lut_rows.has(code) or fire.lut_rows[code][3] > 0.5 or not fire.is_fire_cell(c):
+		return "Nothing there to burn (water, rock or bare ground)."
+	if crew._slope_deg(p) > 28.0:
+		return "Too steep for a crew to work (%d°)." % int(crew._slope_deg(p))
+	var pr: Dictionary = fire.predict(c)
+	if pr.get("ros", 0.0) < 0.05:
+		return "A strike there would barely spread: fuel too thin or too recently burnt."
+	return ""
 
 
 func _pick_site(s: int) -> Vector3:

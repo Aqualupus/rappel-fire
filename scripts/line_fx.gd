@@ -25,6 +25,7 @@ var _xshader: Shader
 var _mats := {}
 var _xray := {}
 var _lines := {}     # id -> MeshInstance3D
+var xray_on := true  # gameplay setting: lines show through the canopy
 var _markers := {}   # id -> Label3D
 
 
@@ -115,10 +116,19 @@ func set_line(id: String, pts: PackedVector3Array, style: String) -> void:
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	mesh.surface_set_material(0, _mats.get(style, _mats.cut))
-	mi.material_overlay = _xray.get(style)
+	mi.set_meta("style", style)
+	mi.material_overlay = _xray.get(style) if xray_on else null
 	# vertices move in the shader: keep the mesh from being culled when it widens
 	mesh.custom_aabb = AABB(_min(verts) - Vector3(400, 400, 400), _max(verts) - _min(verts) + Vector3(800, 800, 800))
 	mi.mesh = mesh
+
+
+func set_xray(on: bool) -> void:
+	xray_on = on
+	for id in _lines:
+		var mi: MeshInstance3D = _lines[id]
+		if is_instance_valid(mi) and mi.has_meta("style"):
+			mi.material_overlay = _xray.get(mi.get_meta("style")) if on else null
 
 
 func set_segments(id: String, segs: Array, style: String) -> void:

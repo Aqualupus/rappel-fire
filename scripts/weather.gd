@@ -8,7 +8,7 @@ extends RefCounted
 
 const H_REF := 600.0
 const KINDS := ["Moderate", "High", "Extreme", "Catastrophic"]
-const START_HOUR := 11.0   # sim time 0 = 11:00 on day 1
+const START_HOUR := 6.0    # sim time 0 = 06:00 on day 1 (early enough for any strike time; times stay >= 0)
 const DIR := "res://data/weather/"
 const GUST_FACTOR := 1.5   # station gust / 10-min mean; ERA5 hourly means run well below station winds
 

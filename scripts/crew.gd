@@ -48,6 +48,7 @@ var fx: LineFx
 var callsign := "Heyfield Rap A"
 var members: Array = []         # {node, pos, fat, state, role, name, legs, tool, torch, flame, phase, moving}
 var head := Vector3.INF
+var show_ghosts := true          # gameplay setting: outlines through the trees
 var trail := PackedVector3Array()
 var orders: Array = []
 var task_text := "Standing by at base"
@@ -742,6 +743,7 @@ func _make_member(i: int) -> Node3D:
 	_collect(model, kit, meshes)
 	for mi in meshes:
 		mi.material_overlay = _mats.ghost_lead if i == 0 else _mats.ghost
+		mi.set_meta("ghost", true)
 		if i == 0 and mi.name == "Helmet":
 			mi.material_override = _mats.lead_helmet
 	for k in kit:
@@ -780,10 +782,23 @@ func _collect(n: Node, kit: Dictionary, meshes: Array[MeshInstance3D]) -> void:
 
 
 func _set_ghost(n: Node, m: Material) -> void:
+	## Outline seen through trees. Remembered per member so it can be switched off and on (show_ghosts).
+	n.set_meta("ghost_mat", m)
+	_apply_ghost(n, m if show_ghosts else null)
+
+
+func _apply_ghost(n: Node, m: Material) -> void:
 	for c in n.get_children():
-		if c is MeshInstance3D and c.material_overlay != null:
+		if c is MeshInstance3D and c.has_meta("ghost"):
 			c.material_overlay = m
-		_set_ghost(c, m)
+		_apply_ghost(c, m)
+
+
+func set_show_ghosts(on: bool) -> void:
+	show_ghosts = on
+	for mb in members:
+		var m: Variant = mb.node.get_meta("ghost_mat", _mats.ghost_lead if mb.role == ROLES[0] else _mats.ghost)
+		_apply_ghost(mb.node, m if on else null)
 
 
 func _animate(delta: float, sim_dt: float) -> void:

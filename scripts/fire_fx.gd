@@ -6,6 +6,7 @@ extends Node3D
 
 const PTS := 64                 # points textures are PTS x PTS
 const FLAME_RANGE := 3500.0     # m from the camera to draw flames
+var detail := 1.0               # graphics setting: share of the particles drawn
 
 var main: Node
 var sim: FireSim
@@ -109,7 +110,7 @@ func _refresh() -> void:
 	flame_mat.set_shader_parameter("count", picks.size())
 	flame_mat.set_shader_parameter("wind", wind)
 	flames.emitting = picks.size() > 0
-	flames.amount_ratio = clampf(picks.size() / 1200.0, 0.15, 1.0)
+	flames.amount_ratio = clampf(picks.size() / 1200.0, 0.15, 1.0) * detail
 
 	# --- smoke: one source per burning 200 m cell, strength from the heat output
 	var pl := sim.plumes
@@ -128,7 +129,7 @@ func _refresh() -> void:
 	smoke_mat.set_shader_parameter("wind", wind)
 	smoke_mat.set_shader_parameter("cell", cs)
 	smoke.emitting = np > 0
-	smoke.amount_ratio = clampf(0.15 + np / 100.0, 0.15, 1.0)
+	smoke.amount_ratio = clampf(0.15 + np / 100.0, 0.15, 1.0) * detail
 
 
 func debug_print() -> void:
