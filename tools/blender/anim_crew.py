@@ -255,6 +255,16 @@ fit_tool("Kit_DripTorch", "burn", 0, (0, 1, 0), (0, -0.25, -1), (0, 0, 1), (0, 1
 # chainsaw: bar forward and down into the cut, motor below the rear handle
 fit_tool("Kit_Chainsaw", "saw", 0, (1, 0, 0), (0, 1, -0.35), (0, 1, 0), (0, 0, -1))
 
+# a marker at the drip torch wick, where the game puts the flame
+tob = bpy.data.objects.get("Kit_DripTorch")
+if tob:
+    wv = {i for p in tob.data.polygons if p.material_index == 2 for i in p.vertices}
+    wc = sum((tob.data.vertices[i].co for i in wv), Vector()) / max(1, len(wv))
+    wick = bpy.data.objects.new("Wick", None)
+    tob.users_collection[0].objects.link(wick)
+    wick.parent = tob
+    wick.location = wc
+
 rig.animation_data.action = bpy.data.actions["idle"]
 bpy.context.scene.frame_set(0)
 print("crew actions:", [a.name for a in bpy.data.actions])

@@ -39,6 +39,7 @@ const STEP := 5.0               # s of sim time per work step
 const PACKS := 2                # gear packs lowered after the crew (water, saw fuel, rations, spares)
 const KIT_LOST_FATIGUE := 1.35  # x fatigue with the packs burnt (no spare water or rations)
 const KIT_LOST_CUT := 0.85      # x line rate with the packs burnt (no saw fuel, spare tools)
+const CREW_SCENE := preload("res://assets/crew/crew.glb")
 
 var main: Node
 var data: TerrainData
@@ -728,80 +729,54 @@ func _make_mats() -> void:
 	_mats.ghost_hurt = gh
 
 
-func _part(parent: Node3D, mesh: Mesh, mat: String, pos: Vector3, rot := Vector3.ZERO) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	mi.mesh = mesh
-	mi.material_override = _mats[mat]
-	mi.position = pos
-	mi.rotation = rot
-	if mat != "flame":
-		mi.material_overlay = _mats.ghost
-	parent.add_child(mi)
-	return mi
-
-
 func _make_member(i: int) -> Node3D:
+	# The rigged crew model (tools/blender/build_crew.py, build_kit.py,
+	# anim_crew.py): baked actions idle, walk, run, cut, burn, saw, rappel,
+	# injured, played in place; the node is moved by _animate.
 	var root := Node3D.new()
 	root.name = "FF%d" % i
-	var body := Node3D.new()
-	body.name = "body"
-	root.add_child(body)
-	var legs := []
-	for s in [-1.0, 1.0]:
-		var hip := Node3D.new()
-		hip.position = Vector3(0.1 * s, 0.92, 0)
-		body.add_child(hip)
-		var lm := BoxMesh.new()
-		lm.size = Vector3(0.15, 0.9, 0.17)
-		_part(hip, lm, "pants", Vector3(0, -0.45, 0))
-		legs.append(hip)
-	var torso := CapsuleMesh.new()
-	torso.radius = 0.2
-	torso.height = 0.75
-	_part(body, torso, "shirt", Vector3(0, 1.27, 0))
-	var head := SphereMesh.new()
-	head.radius = 0.11
-	head.height = 0.22
-	_part(body, head, "skin", Vector3(0, 1.72, -0.01))
-	var hel := SphereMesh.new()
-	hel.radius = 0.135
-	hel.height = 0.18
-	hel.is_hemisphere = true
-	_part(body, hel, "lead_helmet" if i == 0 else "helmet", Vector3(0, 1.76, 0))
-	var pack := BoxMesh.new()
-	pack.size = Vector3(0.32, 0.42, 0.18)
-	_part(body, pack, "pack", Vector3(0, 1.3, 0.2))
-	var arm := Node3D.new()
-	arm.position = Vector3(0.24, 1.45, 0)
-	body.add_child(arm)
-	var tm := CylinderMesh.new()
-	tm.top_radius = 0.018
-	tm.bottom_radius = 0.018
-	tm.height = 1.5
-	var tool := _part(arm, tm, "tool", Vector3(0.05, -0.35, -0.35), Vector3(deg_to_rad(-50), 0, 0))
-	var bl := BoxMesh.new()
-	bl.size = Vector3(0.22, 0.04, 0.12)
-	_part(tool, bl, "tool", Vector3(0, -0.74, 0.05))
-	var torch := Node3D.new()
-	torch.position = Vector3(-0.25, 1.0, -0.15)
-	torch.visible = false
-	body.add_child(torch)
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.06
-	cm.bottom_radius = 0.06
-	cm.height = 0.3
-	_part(torch, cm, "torch", Vector3.ZERO)
+	var model: Node3D = CREW_SCENE.instantiate()
+	root.add_child(model)
+	var kit := {}
+	var meshes: Array[MeshInstance3D] = []
+	_collect(model, kit, meshes)
+	for mi in meshes:
+		mi.material_overlay = _mats.ghost_lead if i == 0 else _mats.ghost
+		if i == 0 and mi.name == "Helmet":
+			mi.material_override = _mats.lead_helmet
+	for k in kit:
+		kit[k].visible = false
+	var ap: AnimationPlayer = model.find_child("AnimationPlayer", true, false)
+	for an in ap.get_animation_list():
+		ap.get_animation(an).loop_mode = Animation.LOOP_LINEAR
+	ap.play("idle")
+	ap.seek(randf() * 3.0, true)
+	var flame := MeshInstance3D.new()
 	var fm := SphereMesh.new()
-	fm.radius = 0.07
-	fm.height = 0.2
-	var flame := _part(torch, fm, "flame", Vector3(0, -0.2, -0.25))
-	if i == 0:
-		_set_ghost(root, _mats.ghost_lead)
-	root.set_meta("legs", legs)
-	root.set_meta("arm", arm)
-	root.set_meta("torch", torch)
+	fm.radius = 0.05
+	fm.height = 0.14
+	flame.mesh = fm
+	flame.material_override = _mats.flame
+	flame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var wick: Node3D = model.find_child("Wick", true, false)
+	(wick if wick else root).add_child(flame)
+	root.set_meta("anim", ap)
+	root.set_meta("kit", kit)
 	root.set_meta("flame", flame)
 	return root
+
+
+func _collect(n: Node, kit: Dictionary, meshes: Array[MeshInstance3D]) -> void:
+	for c in n.get_children():
+		if c is MeshInstance3D:
+			meshes.append(c)
+		var nm := String(c.name)
+		if nm.begins_with("Kit_"):
+			var key := nm.substr(4).get_slice("_", 0).get_slice(".", 0)   # Rakehoe, DripTorch, Chainsaw, Harness, LegLoop
+			if key == "LegLoop":
+				key = "Harness%d" % kit.size()
+			kit[key] = c
+		_collect(c, kit, meshes)
 
 
 func _set_ghost(n: Node, m: Material) -> void:
@@ -831,16 +806,22 @@ func _animate(delta: float, sim_dt: float) -> void:
 	for i in members.size():
 		var mb: Dictionary = members[i]
 		var node: Node3D = mb.node
+		var ap: AnimationPlayer = node.get_meta("anim")
+		var kit: Dictionary = node.get_meta("kit")
+		var speed := maxf(sim_dt / maxf(delta, 1e-4), 0.0)     # game seconds per real second
 		if mb.state == "rappel":
 			node.global_position = mb.pos
 			node.rotation = Vector3.ZERO
+			_pose(node, ap, kit, "rappel", minf(speed, 4.0))
 			continue
 		if mb.state != "ground" and mb.state != "injured":
 			continue
 		node.visible = true
 		if mb.state == "injured":
-			node.global_position = Vector3(mb.pos.x, data.height_at(mb.pos.x, mb.pos.z) + 0.2, mb.pos.z)
-			node.rotation = Vector3(PI * 0.5, 0, 0)
+			node.global_position = Vector3(mb.pos.x, data.height_at(mb.pos.x, mb.pos.z), mb.pos.z)
+			node.rotation.x = 0.0
+			node.rotation.z = 0.0
+			_pose(node, ap, kit, "injured", minf(speed, 4.0))
 			continue
 		var target: Vector3
 		if tracking:
@@ -867,19 +848,43 @@ func _animate(delta: float, sim_dt: float) -> void:
 				node.rotation.y = lerp_angle(node.rotation.y, atan2(-t.x, -t.z), 0.1)
 		node.rotation.x = 0.0
 		node.rotation.z = 0.0
-		# legs swing while walking; tools swing while cutting
-		var speed := maxf(sim_dt / maxf(delta, 1e-4), 0.0)
-		mb.phase += delta * minf(speed, 4.0) * 6.0
-		var legs: Array = node.get_meta("legs")
-		var sw: float = sin(mb.phase) * 0.5 * mb.moving
-		legs[0].rotation.x = sw
-		legs[1].rotation.x = -sw
-		var arm: Node3D = node.get_meta("arm")
-		arm.rotation.x = sin(mb.phase * 1.3) * 0.7 if working and not burning and i > 0 and speed > 0.0 else 0.0
-		var torch: Node3D = node.get_meta("torch")
-		torch.visible = burning and i < 2
+		# pick the action: walking/running by ground speed, the work action
+		# where the crew is at it, else idle; played at the game's time rate
+		var v := moved.length() / maxf(delta, 1e-4)             # m per real second
+		var act := "idle"
+		var rate := minf(speed, 4.0)
+		if burning and i < 2:
+			act = "burn"
+			rate = clampf(v / 1.4, 0.0, 4.0)
+		elif working and not burning and i > 0 and speed > 0.0 and mb.moving < 0.6:
+			act = "cut"
+		elif mb.moving > 0.08:
+			act = "run" if v > 2.4 else "walk"
+			rate = clampf(v / (3.4 if act == "run" else 1.4), 0.3, 4.0)
+		_pose(node, ap, kit, act, rate)
 		var fl: Node3D = node.get_meta("flame")
+		fl.visible = act == "burn"
 		fl.scale = Vector3.ONE * (0.8 + 0.4 * randf())
+
+
+const KIT_FOR := {"cut": ["Rakehoe"], "burn": ["DripTorch"], "saw": ["Chainsaw"], "rappel": ["Harness"]}
+
+
+func _pose(node: Node3D, ap: AnimationPlayer, kit: Dictionary, act: String, rate: float) -> void:
+	ap.speed_scale = rate
+	if ap.current_animation == act:
+		return
+	ap.play(act, 0.25)
+	var show: Array = KIT_FOR.get(act, [])
+	for k: String in kit:
+		var on := false
+		for want: String in show:
+			if k.begins_with(want):
+				on = true
+		kit[k].visible = on
+	if act != "burn":
+		var fl: Node3D = node.get_meta("flame")
+		fl.visible = false
 
 
 func _trail_point(back: float) -> Vector3:

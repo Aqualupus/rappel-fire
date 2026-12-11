@@ -25,7 +25,7 @@ extends Node3D
 ##   --fpslog=S               test: play S real seconds at --speed=N (0-4), camera following the crew
 ##                            (--camfollow=dist,yaw,pitch), printing fps and frame costs every second
 ##   --shadowsplits=2|4 --shadowmul=K   test shadow cascades / distance (K x camera distance)
-##   --hide=smoke,flames,shadows,ssao,glow,ghost,lines   test: switch effects off (with --fpslog)
+##   --hide=smoke,flames,shadows,ssao,glow,ghost,lines   test: switch effects off (with --fpslog or --camcrew)
 ##   --fpsat=H                with --fpslog: fast-forward to hour H first
 ##   --burnpacks              test: light a fire beside the gear packs once they're down
 ##   --camheli=dist,yaw,pitch chase view of the rap machine mid-rappel (with --autoplay);
@@ -562,6 +562,7 @@ func _shoot(path: String) -> void:
 			await get_tree().process_frame
 		print("packs: ", crew.packs.map(func(pk): return pk.state), " kit_lost=", crew.kit_lost, " q=", fire.crew_q.slice(Crew.SIZE, Crew.SIZE + 2))
 	if args.has("camcrew") and crew.head != Vector3.INF:
+		_apply_hide()
 		var spread := PackedStringArray()
 		for mb in crew.members:
 			spread.append("%.0f" % Vector2(mb.pos.x - crew.head.x, mb.pos.z - crew.head.z).length())
@@ -690,19 +691,7 @@ func _fps_log() -> void:
 		fire.turbo_to = fire.t_now + (float(args.fpsat) - fire.w.hour) * 3600.0
 		while fire.t_now < fire.turbo_to:
 			await get_tree().process_frame
-	for h in str(args.get("hide", "")).split(",", false):
-		match h:
-			"smoke": fx.smoke.visible = false
-			"flames": fx.flames.visible = false
-			"trees": trees.visible = false
-			"shadows": sun.shadow_enabled = false
-			"fog": env.fog_enabled = false; env.volumetric_fog_enabled = false
-			"lines": line_fx.visible = false
-			"ghost":
-				for mb in crew.members:
-					crew._set_ghost(mb.node, null)
-			"glow": env.glow_enabled = false
-			"ssao": env.ssao_enabled = false; env.ssil_enabled = false; env.sdfgi_enabled = false
+	_apply_hide()
 	var cf: PackedFloat64Array = str(args.get("camfollow", "120,30,-35")).split_floats(",")
 	var t0 := Time.get_ticks_msec()
 	var next := 1000
@@ -736,3 +725,19 @@ func _fps_log() -> void:
 	all.sort()
 	print("fpslog: median %d, min %d" % [all[all.size() / 2], all[0]])
 	get_tree().quit()
+
+
+func _apply_hide() -> void:
+	for h in str(args.get("hide", "")).split(",", false):
+		match h:
+			"smoke": fx.smoke.visible = false
+			"flames": fx.flames.visible = false
+			"trees": trees.visible = false
+			"shadows": sun.shadow_enabled = false
+			"fog": env.fog_enabled = false; env.volumetric_fog_enabled = false
+			"lines": line_fx.visible = false
+			"ghost":
+				for mb in crew.members:
+					crew._set_ghost(mb.node, null)
+			"glow": env.glow_enabled = false
+			"ssao": env.ssao_enabled = false; env.ssil_enabled = false; env.sdfgi_enabled = false
