@@ -13,7 +13,7 @@ const TOOLS := {
 	"drop": ["X", "Bucket drops", "Click a spot or drag along an edge: the bucket heli cycles drops on it (one ~50 m load per run)"],
 	"bomb": ["Z", "Bombing run", "Drag a line: the two air tankers work along it, ~150 m per load. Retardant goes on unburnt fuel ahead of the fire; water/foam knocks flames down. Toggle the load with the Load button"],
 }
-const LEVEL_COL := [Color(0.85, 0.9, 1.0), Color(1.0, 0.85, 0.35), Color(1.0, 0.35, 0.3)]
+const LEVEL_COL := [Color(0.85, 0.9, 1.0), Color(1.0, 0.85, 0.35), Color(1.0, 0.35, 0.3), Color(1.0, 0.35, 0.3)]
 
 var main: Node
 var inc: Incident
@@ -166,6 +166,12 @@ func setup(m: Node) -> void:
 	bomb_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bomb_lbl.clip_text = true
 	brow.add_child(bomb_lbl)
+	var req := Button.new()
+	req.text = "Request overhead"
+	req.tooltip_text = "Launch the air tankers to circle the fire at 2000 ft. When they report overhead, draw the run (Z) where the fire is by then."
+	req.focus_mode = Control.FOCUS_NONE
+	req.pressed.connect(func(): main.bombers.request())
+	brow.add_child(req)
 	load_btn = Button.new()
 	load_btn.focus_mode = Control.FOCUS_NONE
 	load_btn.tooltip_text = "Load for the next bombing run you draw: retardant (ahead of the fire, lasts for hours) or water/foam (knocks flames down, dries out)"

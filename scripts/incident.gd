@@ -425,7 +425,7 @@ func score() -> int:
 
 func _on_message(text: String, level: int) -> void:
 	_say(text, level)
-	if level >= 2 and state != "won" and state != "lost":
+	if level == 2 and state != "won" and state != "lost":
 		# urgent call: drop to real time, or pause if the player asked for that
 		var to := 0 if GameSettings.get_value("pause_urgent") else 1
 		if fire.speed_i > to:

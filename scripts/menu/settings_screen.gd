@@ -213,7 +213,7 @@ func _gameplay_tab() -> Control:
 	var g := _grid(sc)
 	_heading(g, "Time")
 	_option(g, "dispatch_speed", "Speed after dispatch", GameSettings.SPEED_NAMES.slice(1), "Sim speed once the crew is on its way.")
-	_check(g, "pause_urgent", "Pause on urgent radio calls", "Burnovers, fire close to the crew, gear lost. Off: the sim drops to real time instead.")
+	_check(g, "pause_urgent", "Pause on urgent radio calls", "Burnovers and lost gear. Off: the sim drops to real time instead. (Fire-close warnings never slow the sim.)")
 	_heading(g, "Map")
 	_check(g, "ghosts", "Crew outlines through trees")
 	_check(g, "xray", "Control lines through the canopy", "Cut and tracked line shows through the trees from a distance.")

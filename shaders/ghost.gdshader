@@ -16,9 +16,15 @@ void vertex() {
 }
 
 void fragment() {
-	// reverse-Z: a larger depth value is closer to the camera
+	// Show only where something well in front of the model hides it (a trunk, a ridge).
+	// The model's own arms / tools, and the slope just in front of its boots, are within
+	// ~1 m (+2% of the distance, for grazing views of the ground): those
+	// don't count, so the figure isn't painted over itself.
 	float scene = texture(depth_tex, SCREEN_UV).r;
-	if (scene <= FRAGCOORD.z * 1.0005) discard;   // nothing in front: the real model shows
+	vec4 sv = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, scene, 1.0);
+	float scene_d = -sv.z / sv.w;
+	float frag_d = -VERTEX.z;
+	if (scene_d >= frag_d - (1.0 + frag_d * 0.02)) discard;
 	float rim = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
 	ALBEDO = color.rgb;
 	ALPHA = color.a * (0.55 + 0.45 * rim);

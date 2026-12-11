@@ -20,7 +20,7 @@ extends Node3D
 ## firefighter in light fuel on flat ground, slower in heavy or shrubby fuel, on
 ## slopes and as fatigue builds. A hand line holds fire burning below ~700 kW/m.
 
-signal message(text: String, level: int)   # 0 info, 1 caution, 2 danger
+signal message(text: String, level: int)   # 0 info, 1 caution, 2 danger (slows the sim), 3 danger without slowing
 signal injured(who: String)
 
 const SIZE := 5
@@ -544,7 +544,8 @@ func _check_safety() -> void:
 		_warned["crew"] = fire.t_now
 		if nearest < 20.0:
 			near_misses += 1
-		message.emit("Fire within %d m of %s! Get them into the black or away from the fire." % [int(nearest), ", ".join(close)], 2)
+		# red, but no slowdown: the crew is usually close because they're working the edge (tester feedback)
+		message.emit("Fire within %d m of %s! Get them into the black or away from the fire." % [int(nearest), ", ".join(close)], 3)
 
 
 func _check_packs() -> void:
@@ -774,7 +775,7 @@ func _collect(n: Node, kit: Dictionary, meshes: Array[MeshInstance3D]) -> void:
 			meshes.append(c)
 		var nm := String(c.name)
 		if nm.begins_with("Kit_"):
-			var key := nm.substr(4).get_slice("_", 0).get_slice(".", 0)   # Rakehoe, DripTorch, Chainsaw, Harness, LegLoop
+			var key := nm.substr(4).get_slice("_", 0).get_slice(".", 0)   # Rakehoe, Pulaski, DripTorch, Chainsaw, Harness, LegLoop
 			if key == "LegLoop":
 				key = "Harness%d" % kit.size()
 			kit[key] = c
@@ -872,7 +873,7 @@ func _animate(delta: float, sim_dt: float) -> void:
 			act = "burn"
 			rate = clampf(v / 1.4, 0.0, 4.0)
 		elif working and not burning and i > 0 and speed > 0.0 and mb.moving < 0.6:
-			act = "cut"
+			act = "chop" if i == PULASKI else "cut"
 		elif mb.moving > 0.08:
 			act = "run" if v > 2.4 else "walk"
 			rate = clampf(v / (3.4 if act == "run" else 1.4), 0.3, 4.0)
@@ -882,7 +883,8 @@ func _animate(delta: float, sim_dt: float) -> void:
 		fl.scale = Vector3.ONE * (0.8 + 0.4 * randf())
 
 
-const KIT_FOR := {"cut": ["Rakehoe"], "burn": ["DripTorch"], "saw": ["Chainsaw"], "rappel": ["Harness"]}
+const PULASKI := 2      # this member carries a pulaski (chops roots) instead of a rakehoe
+const KIT_FOR := {"cut": ["Rakehoe"], "chop": ["Pulaski"], "burn": ["DripTorch"], "saw": ["Chainsaw"], "rappel": ["Harness"]}
 
 
 func _pose(node: Node3D, ap: AnimationPlayer, kit: Dictionary, act: String, rate: float) -> void:

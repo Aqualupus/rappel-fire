@@ -157,6 +157,23 @@ drag = merge(cut_base(), {"spine": (30, 0, 0), "chest": (10, 0, 0), "head": (-6,
 side(drag, "R", "upper_arm", 22, -20); side(drag, "R", "forearm", 50)
 side(drag, "L", "upper_arm", 30, -30); side(drag, "L", "forearm", 62)
 make("cut", [(0, up), (9, hit), (14, hit), (26, drag), (40, up)])
+CUT_SLIDE = [(0, 0.46), (9, 0.30), (14, 0.30), (26, 0.50), (40, 0.46)]   # right hand along the handle, butt = 0
+
+# ---------------------------------------------------------------- pulaski: chopping
+# Overhead axe chop into roots ahead of the left foot, then the adze grubs back
+# toward the feet. Left hand stays at the butt; the right slides down the handle
+# to meet it on the swing and back up for the grub.
+cup = merge(cut_base(), {"spine": (-4, -16, 0), "chest": (-2, -14, 0), "head": (10, 14, 0)})
+side(cup, "L", "upper_arm", 92, -30, -20); side(cup, "L", "forearm", 84)
+side(cup, "R", "upper_arm", 120, -30); side(cup, "R", "forearm", 60)
+chit = merge(cut_base(), {"spine": (40, 4, 0), "chest": (14, 2, 0), "head": (-12, -4, 0)})
+side(chit, "L", "upper_arm", 46, -30); side(chit, "L", "forearm", 10)
+side(chit, "R", "upper_arm", 50, -20); side(chit, "R", "forearm", 20)
+grub = merge(cut_base(), {"spine": (36, 0, 0), "chest": (12, 0, 0), "head": (-8, 0, 0)})
+side(grub, "L", "upper_arm", 22, -28); side(grub, "L", "forearm", 46)
+side(grub, "R", "upper_arm", 30, -20); side(grub, "R", "forearm", 50)
+make("chop", [(0, cup), (8, chit), (12, chit), (22, grub), (34, cup)])
+CHOP_SLIDE = [(0, 0.55), (8, 0.18), (12, 0.18), (22, 0.48), (34, 0.55)]
 
 # ---------------------------------------------------------------- drip torch
 # Walking with the torch in the right hand, wand tipped forward to the ground;
@@ -226,14 +243,17 @@ def _basis(a, b):
     return Matrix((a, b, a.cross(b))).transposed()
 
 
-def fit_tool(name, action, frame, a_loc, a_world, b_loc, b_world):
+FIT_M = {}
+
+
+def fit_tool(name, action, frame, a_loc, a_world, b_loc, b_world, hand="hand.R"):
     ob = bpy.data.objects.get(name)
     if not ob:
         return
     rig.animation_data.action = bpy.data.actions[action]
     bpy.context.scene.frame_set(frame)
     bpy.context.view_layer.update()
-    pb = rig.pose.bones["hand.R"]
+    pb = rig.pose.bones[hand]
     g = rig.matrix_world @ pb.matrix @ Matrix.Translation((0, pb.length * 0.55, 0))
     gr = g.to_3x3().normalized()
     q = _basis(Vector(a_world), Vector(b_world)) @ _basis(gr @ Vector(a_loc), gr @ Vector(b_loc)).transposed()
@@ -242,18 +262,182 @@ def fit_tool(name, action, frame, a_loc, a_world, b_loc, b_world):
     m = mw.inverted() @ Matrix.Translation(gp) @ q.to_4x4() @ Matrix.Translation(-gp) @ mw
     ob.data.transform(m)
     ob.data.update()
+    FIT_M[name] = m
+
+
+def grip_point(action, frame, hand):
+    pb = rig.pose.bones[hand]
+    rig.animation_data.action = bpy.data.actions[action]
+    bpy.context.scene.frame_set(frame)
+    return (rig.matrix_world @ pb.matrix @ Matrix.Translation((0, pb.length * 0.55, 0))).translation
 
 
 # rakehoe: at the strike the head is on the ground ahead, hoe edge down
-pb = rig.pose.bones["hand.R"]
-rig.animation_data.action = bpy.data.actions["cut"]
-bpy.context.scene.frame_set(9)
-gp = (rig.matrix_world @ pb.matrix @ Matrix.Translation((0, pb.length * 0.55, 0))).translation
-fit_tool("Kit_Rakehoe", "cut", 9, (1, 0, 0), Vector((0.05, 0.80, 0.03)) - gp, (0, 0, 1), (0, 0, -1))
+gp = grip_point("cut", 9, "hand.L")
+fit_tool("Kit_Rakehoe", "cut", 9, (1, 0, 0), Vector((0.05, 1.05, 0.02)) - gp, (0, 0, 1), (0, 0, -1), "hand.L")
+# pulaski: axe bit buried in the ground ahead of the left foot
+gp = grip_point("chop", 8, "hand.L")
+fit_tool("Kit_Pulaski", "chop", 8, (1, 0, 0), Vector((0.02, 0.95, 0.05)) - gp, (0, 0, 1), (0, 0.35, -1), "hand.L")
 # drip torch: canister hanging, tipped so the spout runs forward and down
 fit_tool("Kit_DripTorch", "burn", 0, (0, 1, 0), (0, -0.25, -1), (0, 0, 1), (0, 1, -0.6))
 # chainsaw: bar forward and down into the cut, motor below the rear handle
 fit_tool("Kit_Chainsaw", "saw", 0, (1, 0, 0), (0, 1, -0.35), (0, 1, 0), (0, 0, -1))
+
+# ---------------------------------------------------------------- two-handed swings
+# The tool's path is keyed directly: where the left (butt) hand holds it and
+# which way the handle and blade point. Every frame both arms are IK'd onto it
+# (left hand to the butt grip, right fist sliding along the handle), each fist
+# turned so its knuckles run along the handle, and the result is baked.
+def _smooth(keys, f):
+    for (f0, v0), (f1, v1) in zip(keys, keys[1:]):
+        if f0 <= f <= f1:
+            u = (f - f0) / max(1, f1 - f0)
+            u = u * u * (3 - 2 * u)
+            return v0, v1, u
+    return keys[-1][1], keys[-1][1], 0.0
+
+
+def _frame(g, d, blade):
+    x = Vector(d).normalized()
+    z = Vector(blade)
+    z = (z - x * x.dot(z)).normalized()
+    y = z.cross(x)
+    m = Matrix((x, y, z)).transposed().to_4x4()
+    m.translation = Vector(g)
+    return m
+
+
+def _solve_hand(side_, want, axis, tgt):
+    """Iterate the IK target so the fist's grip point lands on want, knuckles along axis."""
+    hand = rig.pose.bones["hand." + side_]
+    tgt.location = want
+    err = Vector((1, 0, 0))
+    for it in range(8):
+        bpy.context.view_layer.update()
+        mh = rig.matrix_world @ hand.matrix
+        wrist = mh.translation.copy()
+        cur = mh.to_3x3().normalized() @ Vector((1, 0, 0))
+        if side_ == "L":
+            cur = -cur                       # mirrored bone: knuckles run the other way
+        q = cur.rotation_difference(axis).to_matrix().to_4x4()
+        hand.matrix = rig.matrix_world.inverted() @ (Matrix.Translation(wrist) @ q @ Matrix.Translation(-wrist) @ mh)
+        bpy.context.view_layer.update()
+        gp = (rig.matrix_world @ hand.matrix @ Matrix.Translation((0, hand.length * 0.55, 0))).translation
+        err = want - gp
+        if err.length < 0.004:
+            break
+        tgt.location = tgt.location + err
+    return err.length
+
+
+def swing(action, tool, path, slide):
+    """path: [(frame, (grip point, handle direction, blade direction))] in world
+    (rig at the origin facing +Y); slide: [(frame, t)] right hand from butt 0 to head end 1."""
+    ob = bpy.data.objects.get(tool)
+    if not ob:
+        return
+    act = bpy.data.actions[action]
+    rig.animation_data.action = act
+    arm = [b + "." + s_ for s_ in "LR" for b in ("upper_arm", "forearm", "hand")]
+    for fc in list(_fcurves(act)):
+        if any('pose.bones["%s"]' % b in fc.data_path for b in arm):
+            _remove_fcurve(act, fc)
+    b0, h1 = SLIDE[tool]
+    tg, poles, cons = {}, [], []
+    for s_, px in (("L", -0.75), ("R", 0.75)):
+        t = bpy.data.objects.new("SwingTgt." + s_, None)
+        pl = bpy.data.objects.new("SwingPole." + s_, None)
+        for o in (t, pl):
+            ob.users_collection[0].objects.link(o)
+        pl.location = (px, -0.25, 0.55)      # elbows down and out
+        c = rig.pose.bones["forearm." + s_].constraints.new("IK")
+        c.target, c.pole_target, c.chain_count = t, pl, 2
+        c.pole_angle = math.radians(-90 if s_ == "R" else -90)
+        tg[s_] = t
+        poles.append(pl)
+        cons.append((s_, c))
+    baked, worst = [], {"L": 0.0, "R": 0.0}
+    for f in range(int(act.frame_start), int(act.frame_end) + 1):
+        bpy.context.scene.frame_set(f)
+        (g0, d0, bl0), (g1, d1, bl1), u = _smooth(path, f)
+        g = Vector(g0).lerp(Vector(g1), u)
+        d = Vector(d0).normalized().lerp(Vector(d1).normalized(), u)
+        bl = Vector(bl0).normalized().lerp(Vector(bl1).normalized(), u)
+        D = _frame(g, d, bl)
+        ax = D.to_3x3() @ Vector((1, 0, 0))
+        # the tool rides the left fist: put the fist where the tool frame needs it
+        hand = rig.pose.bones["hand.L"]
+        bpy.context.view_layer.update()
+        K = (rig.matrix_world @ hand.matrix).inverted() @ (ob.matrix_world @ FIT_M[tool] @ GRIP_L)
+        HL = D @ K.inverted()
+        tg["L"].location = HL.translation
+        err = 1.0
+        for it in range(8):
+            bpy.context.view_layer.update()
+            hand.matrix = rig.matrix_world.inverted() @ HL
+            bpy.context.view_layer.update()
+            e = D.translation - (ob.matrix_world @ FIT_M[tool] @ GRIP_L).translation
+            err = e.length
+            if err < 0.004:
+                break
+            tg["L"].location = tg["L"].location + e
+        worst["L"] = max(worst["L"], err)
+        tf = ob.matrix_world @ FIT_M[tool] @ GRIP_L
+        t0, t1, us = _smooth(slide, f)
+        x = b0 + (t0 + (t1 - t0) * us) * (h1 - b0)
+        want = tf @ Vector((x, 0, 0))
+        worst["R"] = max(worst["R"], _solve_hand("R", want, tf.to_3x3().normalized() @ Vector((1, 0, 0)), tg["R"]))
+        row = []
+        for bn in arm:
+            pb = rig.pose.bones[bn]
+            m = rig.convert_space(pose_bone=pb, matrix=pb.matrix, from_space="POSE", to_space="LOCAL")
+            row.append(m.to_euler("XYZ"))
+        baked.append((f, row))
+    for s_, c in cons:
+        rig.pose.bones["forearm." + s_].constraints.remove(c)
+    for o in list(tg.values()) + poles:
+        bpy.data.objects.remove(o, do_unlink=True)
+    for f, row in baked:
+        for bn, e in zip(arm, row):
+            pb = rig.pose.bones[bn]
+            pb.rotation_euler = e
+            pb.keyframe_insert("rotation_euler", frame=f, group=bn)
+    print("swing", action, "worst miss cm  L", round(worst["L"] * 100, 1), " R", round(worst["R"] * 100, 1))
+
+
+def _fcurves(act):
+    if hasattr(act, "fcurves"):
+        return act.fcurves
+    out = []
+    for layer in act.layers:
+        for strip in layer.strips:
+            for bag in strip.channelbags:
+                out.extend(bag.fcurves)
+    return out
+
+
+def _remove_fcurve(act, fc):
+    if hasattr(act, "fcurves"):
+        act.fcurves.remove(fc)
+        return
+    for layer in act.layers:
+        for strip in layer.strips:
+            for bag in strip.channelbags:
+                if fc in bag.fcurves[:]:
+                    bag.fcurves.remove(fc)
+                    return
+
+
+# rakehoe: raised over the right shoulder, struck into the ground ahead, dragged back
+UP = ((0.16, 0.22, 1.10), (0.50, -0.35, 1.0), (0, 1, 0.3))
+HIT = ((0.02, 0.32, 0.84), (0.03, 0.73, -0.82), (0, 0.2, -1))
+DRAG = ((0.14, 0.14, 0.98), (-0.08, 0.50, -0.95), (0, 0.2, -1))
+swing("cut", "Kit_Rakehoe", [(0, UP), (9, HIT), (14, HIT), (26, DRAG), (40, UP)], CUT_SLIDE)
+# pulaski: overhead, axe bit into the roots ahead, then grub back with the adze
+UP = ((0.12, 0.14, 1.28), (0.40, -0.45, 1.0), (0, 1, 0.6))
+HIT = ((0.0, 0.30, 0.82), (0.02, 0.62, -0.78), (0, 0.4, -1))
+GRUB = ((0.12, 0.14, 0.98), (-0.06, 0.55, -0.85), (0, -0.4, 1))
+swing("chop", "Kit_Pulaski", [(0, UP), (8, HIT), (12, HIT), (22, GRUB), (34, UP)], CHOP_SLIDE)
 
 # a marker at the drip torch wick, where the game puts the flame
 tob = bpy.data.objects.get("Kit_DripTorch")

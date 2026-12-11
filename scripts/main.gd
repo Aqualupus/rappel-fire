@@ -35,7 +35,8 @@ extends Node3D
 ##   --burnpacks              test: light a fire beside the gear packs once they're down
 ##   --camheli=dist,yaw,pitch chase view of the rap machine mid-rappel (with --autoplay);
 ##                            --helistep=N picks the insertion step (2 = second pair, 6 = first pack)
-##   --autobomb=retardant|water  test: task the air tankers across the head once the crew is down
+##   --autobomb=retardant|water|overhead  test: task the air tankers across the head once the crew is down
+##                            (overhead: request them first, task the run when one reports overhead)
 ##   --cambomb=dist,yaw,pitch chase view of the first air tanker run (with --autobomb)
 ##   --camair=dist,yaw,pitch  chase view of the bucket heli on its next drop run (--airstate=dip for the dip)
 ##   --wetline=x1,z1,x2,z2[;...] or head   lay bucket loads along these lines (--wetat=H hours in; --nodry: never dries)
@@ -292,7 +293,15 @@ func _process(_dt: float) -> void:
 	if incident and args.has("autoair") and incident.state == "ground" and fire.t_now >= _auto_air_t:
 		_auto_air_t = fire.t_now + 600.0
 		_auto_air()
-	if incident and args.has("autobomb") and not _bomb_done and incident.state == "ground" and incident.open_pts.size() > 0:
+	if incident and str(args.get("autobomb", "")) == "overhead" and incident.state == "ground":
+		# test: request the tankers overhead, draw the run once one reports in
+		if not bombers.requested:
+			bombers.request()
+		elif not _bomb_done and incident.open_pts.size() > 0 and bombers.planes.any(func(p): return p.overhead):
+			_bomb_done = true
+			print("[%s] tanker overhead, tasking the run" % Weather.clock(fire.w.hour))
+			bombers.task(PackedVector3Array(_bomb_line()))
+	elif incident and args.has("autobomb") and not _bomb_done and incident.state == "ground" and incident.open_pts.size() > 0:
 		_bomb_done = true
 		bombers.kind = "water" if str(args.autobomb) == "water" else "retardant"
 		bombers.task(PackedVector3Array(_bomb_line()))

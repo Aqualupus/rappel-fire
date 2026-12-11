@@ -35,6 +35,8 @@ const RESTART := 300.0          # s from loaded on the ground to airborne when t
 const LAST_LIGHT := 20.5
 const WIND_LIMIT := 65.0        # km/h
 const CREW_CLEAR := 40.0        # m between the crew and the drop pattern
+const HOLD_AGL := 610.0         # m: tankers circle the fire at 2000 ft AGL waiting for a run
+const HOLD_R := 1600.0          # m orbit radius around the fire
 
 var main: Node
 var data: TerrainData
@@ -46,6 +48,7 @@ var available := true          # off when the incident setup leaves the tankers 
 var kind := "retardant"         # load for new tasking: "water" (water/foam) or "retardant"
 var segs: Array = []            # {a, b, kind}
 var seg_i := 0
+var line_drops := 0            # loads laid on the current line; it's finished when every load is down
 var planes: Array = []          # see _make_plane
 var drops := 0
 var litres := 0.0
@@ -76,6 +79,7 @@ func reset() -> void:
 	for p in planes:
 		p.state = "base"
 		p.loaded = true
+		p.overhead = false
 		p.node.visible = false
 		p.node.global_position = BASE
 		fx.remove_marker("bomb_%d" % p.i)
@@ -94,7 +98,7 @@ func request() -> void:
 		p.state = "spinup"
 		p.timer = SPINUP + STAGGER * p.i
 	var eta := SPINUP + Vector2(_fire_point().x - BASE.x, _fire_point().z - BASE.z).length() / CRUISE
-	message.emit("%s and %s (air tankers, %d L each) requested from Mansfield. First airborne in %d min, over the fire in about %d min." % [
+	message.emit("%s and %s (air tankers, %d L each) requested overhead from Mansfield. First airborne in %d min, over the fire in about %d min; they'll circle at 2000 ft until you draw a run (Z)." % [
 		CALLSIGNS[0], CALLSIGNS[1], int(LOAD_L), int(SPINUP / 60.0), int(eta / 60.0)], 0)
 
 
@@ -109,6 +113,7 @@ func task(pts: PackedVector3Array) -> void:
 		request()
 	segs.clear()
 	seg_i = 0
+	line_drops = 0
 	if pts.size() == 1 or AirSupport._path_len(pts) < DROP_LEN * 0.5:
 		var a := deg_to_rad(fire.w.dir)
 		var up := Vector3(sin(a), 0.0, -cos(a))
@@ -158,7 +163,7 @@ func stand_down() -> void:
 
 func status_text() -> String:
 	if not requested:
-		return "Air tankers: not requested (Z to task a bombing run)"
+		return "Air tankers: not requested (Request overhead, or Z to task a run)"
 	var parts := PackedStringArray()
 	for p in planes:
 		var s := ""
@@ -166,7 +171,7 @@ func status_text() -> String:
 			"spinup": s = "airborne in %d min" % ceili(p.timer / 60.0)
 			"to_target": s = "inbound %s" % _dist_text(p, _seg_mid(p))
 			"run": s = "on the run"
-			"hold": s = "holding, loaded"
+			"hold": s = ("overhead, loaded" if p.overhead else "inbound to hold") if p.loaded else "holding"
 			"rtb": s = "returning to reload"
 			"rearm": s = "reloading, %d min" % ceili(p.timer / 60.0)
 			"ready": s = "loaded at base"
@@ -221,10 +226,10 @@ func _ground_step(p: Dictionary, dt: float) -> void:
 		return
 	if p.state == "rearm":
 		p.loaded = true
-		if segs.is_empty():
+		if not requested:
 			p.state = "ready"
-			_say_once("ready%d" % p.i, "%s: loaded and ready at Mansfield. Task a bombing run to launch." % p.callsign, 0)
 			return
+		# reloaded: back out to circle the fire again
 	if fire.w.wind >= WIND_LIMIT:
 		p.timer = 300.0
 		_say_once("wind%d" % p.i, "%s: wind %d km/h, holding on the ground." % [p.callsign, int(fire.w.wind)], 1)
@@ -256,6 +261,13 @@ func _step(p: Dictionary, dt: float) -> void:
 				p.dropped = false
 				p.seg_now = p.seg
 		"run":
+			if segs.is_empty():
+				# the line was released or finished while lined up: back to the orbit (or home if empty)
+				if p.loaded and not p.dropped:
+					p.state = "hold"
+				else:
+					_go_home(p, "reload")
+				return
 			var sg: Dictionary = _seg(p)
 			var dir := _dir(sg)
 			var a: Vector3 = sg.a
@@ -293,12 +305,26 @@ func _step(p: Dictionary, dt: float) -> void:
 				seg_i += 1
 				if drops == 1:
 					message.emit("%s: first load away%s." % [p.callsign, ", retardant line started" if ret else ""], 0)
+				line_drops += 1
+				if line_drops >= segs.size():
+					# line finished: they report overhead again after reloading, ready for the next one
+					segs.clear()
+					seg_i = 0
+					line_drops = 0
+					fx.clear("bomb_task")
+					message.emit("Air tankers: that line's complete. They'll report overhead again after reloading.", 0)
 			if p.dropped and along > DROP_LEN + 600.0:
 				_go_home(p, "reload")
 		"hold":
+			# circle the fire at 2000 ft AGL, the two aircraft opposite each other
 			var c := _fire_point()
-			var a: float = fire.t_now * 0.08 + p.i * PI
-			_fly(p, c + Vector3(cos(a), 0, sin(a)) * 1200.0, CRUISE * 0.8, CRUISE_AGL + 100.0, dt)
+			var a: float = fire.t_now * (CRUISE * 0.7 / HOLD_R) + p.i * PI
+			var d := _fly(p, c + Vector3(cos(a), 0, sin(a)) * HOLD_R, CRUISE * 0.7, HOLD_AGL, dt)
+			if not p.overhead and _flat_dist(p, c) < HOLD_R * 1.4 and d < 900.0:
+				p.overhead = true
+				if p.loaded and segs.is_empty():
+					message.emit("%s overhead, circling at 2000 ft with %s. Ready for a run: draw it with Z." % [
+						p.callsign, "retardant" if kind == "retardant" else "water and foam"], 0)
 			if not segs.is_empty() and p.loaded:
 				p.state = "to_target"
 		"rtb":
@@ -316,6 +342,7 @@ func _step(p: Dictionary, dt: float) -> void:
 
 func _go_home(p: Dictionary, why: String) -> void:
 	p.why = why
+	p.overhead = false
 	p.state = "rtb"
 	p.loaded = false if why != "released" else p.loaded
 
@@ -481,7 +508,7 @@ func _make_plane(i: int) -> Dictionary:
 	n.visible = false
 	return {"i": i, "callsign": CALLSIGNS[i], "node": n, "prop": AircraftModel.part(model, "Prop"),
 		"spray": spray, "spray_mat": sm, "state": "base", "timer": 0.0, "loaded": true, "head": 0.0,
-		"speed": CRUISE, "seg": 0, "seg_now": -1, "dropped": false, "drop_t": 0.0, "aborts": 0, "why": ""}
+		"speed": CRUISE, "seg": 0, "seg_now": -1, "dropped": false, "drop_t": 0.0, "aborts": 0, "why": "", "overhead": false}
 
 
 func _set_spray(p: Dictionary, k: String) -> void:

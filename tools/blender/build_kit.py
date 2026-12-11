@@ -1,4 +1,4 @@
-# Crew kit: rakehoe, drip torch, chainsaw, rappel harness with descender.
+# Crew kit: rakehoe, pulaski, drip torch, chainsaw, rappel harness with descender.
 # Run after build_crew.py (same globals) and before anim_crew.py:
 #   exec(open(ROOT + r"\tools\blender\build_kit.py").read())
 # Hand tools are built in a grip frame at the right glove, then bone-parented to
@@ -84,19 +84,39 @@ def finish(name, bm, mats, frame, bone_name, smooth=True):
 
 
 GRIP = grip_frame("hand.R")
+GRIP_L = grip_frame("hand.L")
+# Long-handled tools are held at the butt by the left hand (bone-parented to
+# hand.L); the right hand slides along the handle (IK, baked in anim_crew.py).
+# SLIDE gives each tool's handle in its grip frame: x of the butt and the head end.
+SLIDE = {}
 
 # ---------------------------------------------------------------- rakehoe
-# Ash handle ~1.2 m; the right hand holds it 0.3 m from the head, the left
-# near the butt. Steel plate head: hoe edge on one side, six rake tines on the other.
+# Ash handle ~1.2 m, left hand just above the butt, steel plate head: hoe edge
+# on one side, six rake tines on the other.
 bm = bmesh.new()
-kcyl(bm, (-0.88, 0, 0), (0.30, 0, 0), 0.016, 1, n=10)
-kcyl(bm, (0.28, 0, 0), (0.36, 0, 0), 0.022, 0, n=10)                   # ferrule
-kbox(bm, (0.37, 0, 0.0), (0.008, 0.25, 0.11), 0)                       # plate
-kbox(bm, (0.37, 0, 0.058), (0.012, 0.25, 0.008), 0)                    # hoe edge bead
+H0 = 0.76    # head offset from the left hand
+kcyl(bm, (-0.12, 0, 0), (H0 + 0.30, 0, 0), 0.016, 1, n=10)
+kcyl(bm, (H0 + 0.28, 0, 0), (H0 + 0.36, 0, 0), 0.022, 0, n=10)          # ferrule
+kbox(bm, (H0 + 0.37, 0, 0.0), (0.008, 0.25, 0.11), 0)                  # plate
+kbox(bm, (H0 + 0.37, 0, 0.058), (0.012, 0.25, 0.008), 0)               # hoe edge bead
 for k in range(6):
-    kbox(bm, (0.37, -0.105 + 0.042 * k, -0.08), (0.009, 0.012, 0.055), 0)
-kbox(bm, (0.355, 0, 0), (0.03, 0.06, 0.05), 0)                          # socket
-rakehoe = finish("Kit_Rakehoe", bm, [STEEL, WOOD], GRIP, "hand.R")
+    kbox(bm, (H0 + 0.37, -0.105 + 0.042 * k, -0.08), (0.009, 0.012, 0.055), 0)
+kbox(bm, (H0 + 0.355, 0, 0), (0.03, 0.06, 0.05), 0)                     # socket
+rakehoe = finish("Kit_Rakehoe", bm, [STEEL, WOOD], GRIP_L, "hand.L")
+SLIDE["Kit_Rakehoe"] = (-0.12, H0 + 0.30)
+
+# ---------------------------------------------------------------- pulaski
+# ~0.9 m hickory handle; head with an axe bit (edge along the handle) on one
+# side and an adze (edge across it) on the other.
+bm = bmesh.new()
+kcyl(bm, (-0.10, 0, 0), (0.86, 0, 0), 0.017, 1, n=10)
+kbox(bm, (0.84, 0, 0), (0.065, 0.048, 0.075), 0)                        # eye
+kbox(bm, (0.84, 0, 0.085), (0.055, 0.030, 0.10), 0)                     # axe cheek
+kbox(bm, (0.84, 0, 0.145), (0.090, 0.010, 0.035), 0)                    # axe bit
+kbox(bm, (0.84, 0, -0.075), (0.050, 0.050, 0.08), 0)                    # adze neck
+kbox(bm, (0.84, 0, -0.125), (0.022, 0.080, 0.035), 0)                   # adze blade
+pulaski = finish("Kit_Pulaski", bm, [STEEL, WOOD], GRIP_L, "hand.L")
+SLIDE["Kit_Pulaski"] = (-0.10, 0.80)
 
 # ---------------------------------------------------------------- drip torch
 # Aluminium-and-red fuel canister hanging below the hand, carry handle in the
