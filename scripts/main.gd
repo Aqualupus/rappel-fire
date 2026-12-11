@@ -30,7 +30,7 @@ extends Node3D
 ##   --fpslog=S               test: play S real seconds at --speed=N (0-4), camera following the crew
 ##                            (--camfollow=dist,yaw,pitch), printing fps and frame costs every second
 ##   --shadowsplits=2|4 --shadowmul=K   test shadow cascades / distance (K x camera distance)
-##   --hide=smoke,flames,shadows,ssao,glow,ghost,lines   test: switch effects off (with --fpslog or --camcrew)
+##   --hide=smoke,flames,shadows,ssao,glow,ghost,lines,ui   test: switch effects off (with --fpslog or --camcrew)
 ##   --fpsat=H                with --fpslog: fast-forward to hour H first
 ##   --burnpacks              test: light a fire beside the gear packs once they're down
 ##   --camheli=dist,yaw,pitch chase view of the rap machine mid-rappel (with --autoplay);
@@ -38,6 +38,9 @@ extends Node3D
 ##   --autobomb=retardant|water|overhead  test: task the air tankers across the head once the crew is down
 ##                            (overhead: request them first, task the run when one reports overhead)
 ##   --cambomb=dist,yaw,pitch chase view of the first air tanker run (with --autobomb)
+##   --bombgap=M              test: lay the --autobomb line M m ahead of the head
+##   --retline=M              test: put a 1 L/m2, 80 m wide retardant band M m ahead of the head once the crew is down
+##   --camret=dist,yaw,pitch  look at the tanker line at the end (with --autobomb), print retardant breaches
 ##   --camair=dist,yaw,pitch  chase view of the bucket heli on its next drop run (--airstate=dip for the dip)
 ##   --wetline=x1,z1,x2,z2[;...] or head   lay bucket loads along these lines (--wetat=H hours in; --nodry: never dries)
 
@@ -293,6 +296,10 @@ func _process(_dt: float) -> void:
 	if incident and args.has("autoair") and incident.state == "ground" and fire.t_now >= _auto_air_t:
 		_auto_air_t = fire.t_now + 600.0
 		_auto_air()
+	if incident and args.has("retline") and _bomb_c == Vector3.INF and incident.state == "ground" and incident.open_pts.size() > 0:
+		# test: lay a 1 L/m2 retardant band (80 m wide) straight onto the fuel ahead of the head
+		var gl: Array = _bomb_line_at(float(args.retline))
+		fire.water_drop(gl[0], gl[1], 40.0, 1.0, 0.0, true)
 	if incident and str(args.get("autobomb", "")) == "overhead" and incident.state == "ground":
 		# test: request the tankers overhead, draw the run once one reports in
 		if not bombers.requested:
@@ -330,6 +337,7 @@ var _auto_air_t := 0.0
 var _refuel_done := false
 var _auto_air_t2 := 0.0
 var _bomb_done := false
+var _bomb_c := Vector3.INF
 var _bomb_log_t := 0.0
 
 
@@ -341,6 +349,11 @@ func _auto_air() -> void:
 func _bomb_line() -> Array:
 	## Test: a line across the wind. Retardant: 600 m long, 200 m downwind of the
 	## head; water: 300 m along the head edge itself.
+	var ret := bombers.kind == "retardant"
+	return _bomb_line_at(float(args.bombgap) if args.has("bombgap") else (200.0 if ret else 10.0), 300.0 if ret else 150.0)
+
+
+func _bomb_line_at(gap: float, half := 300.0) -> Array:
 	var a := deg_to_rad(fire.w.dir)
 	var dn := -Vector3(sin(a), 0, -cos(a))        # downwind
 	var across := Vector3(-dn.z, 0, dn.x)
@@ -348,10 +361,9 @@ func _bomb_line() -> Array:
 	var far := 0.0
 	for p in incident.open_pts:
 		far = maxf(far, (p - o).dot(dn))
-	var ret := bombers.kind == "retardant"
-	var c := o + dn * (far + (200.0 if ret else 10.0))
-	var half := 300.0 if ret else 150.0
-	print("bomb line %s: %d m downwind of the origin" % [bombers.kind, int(far + (200.0 if ret else 10.0))])
+	var c := o + dn * (far + gap)
+	print("bomb line %s: %d m downwind of the origin" % [bombers.kind, int(far + gap)])
+	_bomb_c = c
 	return [c - across * half, c + across * half]
 
 
@@ -775,6 +787,15 @@ func _shoot(path: String) -> void:
 		_on_cam_moved()
 		for i in 30:
 			await get_tree().process_frame
+	if args.has("camret") and _bomb_c != Vector3.INF:
+		# test: look down on the tanker line (--autobomb / --retline) to see where it held or burnt through
+		_apply_hide()
+		print("retardant breaches: %d cells, spots %d" % [fire.ret_breaches, fire.spots])
+		var v: PackedFloat64Array = str(args.camret).split_floats(",")
+		rig.look_at_point(Vector3(_bomb_c.x, data.height_at(_bomb_c.x, _bomb_c.z), _bomb_c.z), v[0], deg_to_rad(v[1]), deg_to_rad(v[2]))
+		_on_cam_moved()
+		for i in 30:
+			await get_tree().process_frame
 	if args.has("slopetest"):
 		await _slope_test_measure()
 	if args.has("firemap"):
@@ -938,6 +959,7 @@ func _apply_hide() -> void:
 			"shadows": sun.shadow_enabled = false
 			"fog": env.fog_enabled = false; env.volumetric_fog_enabled = false
 			"lines": line_fx.visible = false
+			"ui": hud.visible = false; cmd.visible = false
 			"ghost":
 				for mb in crew.members:
 					crew._set_ghost(mb.node, null)

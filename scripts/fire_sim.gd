@@ -15,7 +15,8 @@ const PLUME_CAP := 4096
 const HEADER := 16
 const QUERY_CAP := 16
 const QUERY_AT := HEADER + FRONT_CAP * 2 + PLUME_CAP * 2
-const STATS_N := QUERY_AT + QUERY_CAP * 4
+const BREACH_AT := QUERY_AT + QUERY_CAP * 4   # running total of cells burnt through retardant, last one
+const STATS_N := BREACH_AT + 2
 const AREA_MAX := 640            # cells a side for a containment check
 const LINE_I := 5000.0
 const SPEEDS := [0.0, 1.0, 5.0, 30.0, 120.0]
@@ -81,6 +82,10 @@ var burning := 0
 var burnt_cells := 0
 var max_intensity := 0.0
 var spots := 0
+var ret_breaches := 0             # cells the fire has burnt into through retardant
+var last_breach := Vector2i(-1, -1)
+var last_spot := Vector2i(-1, -1)
+var _breach_raw := -1
 var front := PackedInt32Array()   # pairs: x | y<<16, flame*10 | (I/10)<<16
 var plumes := PackedInt32Array()  # pairs: cx | cy<<16, sum(I)/100
 var read_time := 0.0              # sim time the arrays belong to
@@ -309,6 +314,10 @@ func reset_fire(clear_lines := true) -> void:
 	burnt_cells = 0
 	max_intensity = 0.0
 	spots = 0
+	ret_breaches = 0
+	_breach_raw = -1
+	last_breach = Vector2i(-1, -1)
+	last_spot = Vector2i(-1, -1)
 	front = PackedInt32Array()
 	plumes = PackedInt32Array()
 	stats_updated.emit()
@@ -486,6 +495,15 @@ func _apply_stats(u: PackedInt32Array, sim_t: float) -> void:
 	burnt_cells = u[5]
 	max_intensity = u[7] * 10.0
 	spots += u[9]
+	if u[9] > 0:
+		last_spot = Vector2i(u[13] & 0xFFFF, (u[13] >> 16) & 0xFFFF)
+	var raw := u[BREACH_AT]
+	if _breach_raw < 0 or raw < _breach_raw:
+		_breach_raw = raw            # first read since a reset: baseline
+	elif raw > _breach_raw:
+		ret_breaches += raw - _breach_raw
+		_breach_raw = raw
+		last_breach = Vector2i(u[BREACH_AT + 1] & 0xFFFF, (u[BREACH_AT + 1] >> 16) & 0xFFFF)
 	if u[5] > 0:
 		var b := Rect2i(65535 - u[1], 65535 - u[2], 0, 0)
 		b.end = Vector2i(u[3] + 1, u[4] + 1)

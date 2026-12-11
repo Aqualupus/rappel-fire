@@ -50,6 +50,7 @@ void vertex() {
 			float ft = texelFetch(fire_t, fc, 0).r;
 			ret = clamp(texelFetch(fire_wet, fc, 0).b / 0.8, 0.0, 1.0);
 			if (ft <= fire_now) {
+				ret *= 0.15;   // burnt through: scorched or gone, not pink
 				vec4 fi = texelFetch(fire_info, fc, 0);
 				float sev = fi.b * 3.0;
 				float sc = max(INSTANCE_CUSTOM.a, 0.05);

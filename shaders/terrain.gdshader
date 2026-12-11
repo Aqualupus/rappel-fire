@@ -230,8 +230,9 @@ void fragment() {
 			vec3 wv = texelFetch(fire_wet, c, 0).rgb;
 			wetv = clamp(max(wv.r - (fire_now - wv.g) * 0.0004, 0.0) / 1.2, 0.0, 1.0);
 			col = mix(col, col * vec3(0.50, 0.56, 0.66), wetv * 0.85);
-			// retardant stains the ground and canopy pink-red and stays
-			float retv = clamp(wv.b / 0.8, 0.0, 1.0);
+			// retardant stains the ground and canopy pink-red and stays, unless the fire has
+			// since burnt through it: then it's black ground with only a trace of pink
+			float retv = clamp(wv.b / 0.8, 0.0, 1.0) * (1.0 - 0.85 * burnt);
 			col = mix(col, vec3(0.78, 0.22, 0.30) * (0.75 + 0.4 * dot(col, vec3(0.33))), retv * 0.75);
 		}
 

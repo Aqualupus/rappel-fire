@@ -53,6 +53,11 @@ var _road_far := PackedByteArray()   # 100 m blocks: 1 = far from roads
 var _dispatched_t := 0.0
 var _down_t := -1.0
 var _site_name := ""
+var _seen_breach := 0            # fire.ret_breaches / spots already reported
+var _seen_spots := 0
+var _breach_said_t := -1e9
+var _spot_said_t := -1e9
+const NEWS_GAP := 600.0          # sim s between repeat spot / breach calls
 
 
 func setup(m: Node) -> void:
@@ -225,7 +230,7 @@ func _check() -> void:
 
 
 func _on_area(r: Rect2i, cells: PackedByteArray) -> void:
-	if state != "inbound" and state != "ground":
+	if state == "none" or state == "prerun" or state == "brief":
 		return
 	WorkerThreadPool.add_task(_flood.bind(r, cells, fire.t_now))
 
@@ -302,7 +307,7 @@ func _flood(r: Rect2i, cells: PackedByteArray, t: float) -> void:
 
 
 func _apply_flood(open: Array, burning: int, t: float, r: Rect2i, cells: PackedByteArray) -> void:
-	if state != "inbound" and state != "ground":
+	if state == "none" or state == "prerun" or state == "brief":
 		return
 	_area_r = r
 	_area_cells = cells
@@ -366,7 +371,44 @@ func hot_near(p: Vector3, radius_m: float) -> bool:
 
 
 func _on_stats() -> void:
-	pass
+	# tell the player how the fire got across: a hot run burning through retardant, or spotting
+	if fire.first_ignition < 0.0:
+		_seen_breach = 0
+		_seen_spots = 0
+		return
+	if state == "none" or state == "prerun" or state == "brief":
+		_seen_breach = fire.ret_breaches
+		_seen_spots = fire.spots
+		return
+	if fire.ret_breaches > _seen_breach and fire.t_now - _breach_said_t >= NEWS_GAP:
+		_breach_said_t = fire.t_now
+		_say("Fire has burnt through the retardant %s: too hot for it to hold there." % _where(fire.last_breach), 1)
+		_seen_breach = fire.ret_breaches
+	if fire.spots > _seen_spots and fire.t_now - _spot_said_t >= NEWS_GAP:
+		var n := fire.spots - _seen_spots
+		_spot_said_t = fire.t_now
+		_say("%s %s." % ["Spot fire" if n == 1 else "%d spot fires, latest" % n, _where(fire.last_spot)], 1)
+		_seen_spots = fire.spots
+
+
+func _where(c: Vector2i) -> String:
+	## "about 300 m NE of the crew" (or of the fire, before they're down)
+	if c.x < 0:
+		return "ahead of the fire"
+	var p := Vector2((c.x + 0.5) * data.cell, (c.y + 0.5) * data.cell)
+	var from := Vector2.INF
+	var who := "the crew"
+	if crew.head != Vector3.INF and state == "ground":
+		from = Vector2(crew.head.x, crew.head.z)
+	else:
+		from = (Vector2(fire._box.get_center()) + Vector2(0.5, 0.5)) * data.cell
+		who = "the fire's centre"
+	var d := p - from
+	var dirs := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+	var b := fposmod(rad_to_deg(atan2(d.x, -d.y)), 360.0)
+	var m := d.length()
+	var dist := "%d m" % (int(round(m / 50.0)) * 50) if m < 1000.0 else "%.1f km" % (m / 1000.0)
+	return "about %s %s of %s" % [dist, dirs[int(round(b / 45.0)) % 8], who]
 
 
 func _on_injured(who: String) -> void:

@@ -53,6 +53,7 @@ const uint FRONT_CAP = 16384u;
 const uint PLUME_CAP = 4096u;
 const uint HEADER = 16u;
 const uint QUERY_AT = HEADER + FRONT_CAP * 2u + PLUME_CAP * 2u;   // 4 uints per crew member
+const uint BREACH_AT = QUERY_AT + 16u * 4u;                         // after QUERY_CAP (16) crew queries
 const uint QUERY_CAP = 16u;
 const float LINE_I = 5000.0;
 const int OUT = 8;
@@ -206,7 +207,7 @@ void spread(ivec2 c) {
 	float hold = line_at(c);
 	float wet_c = wet_at(c);   // wet fuel: ~1.5 L/m2 cuts spread to a few %
 	float ret_c = ret_at(c);
-	float best = NEVER, best_r = 0.0, best_o = 0.0;
+	float best = NEVER, best_r = 0.0, best_o = 0.0, best_ret = 0.0;
 	for (int k = 0; k < 16; k++) {
 		ivec2 o = OFS[k];
 		ivec2 n = c - o;
@@ -249,7 +250,7 @@ void spread(ivec2 c) {
 		if ((pc.flags & 1) == 0) r *= exp(0.069 * clamp(s, -20.0, 30.0));   // flag 1: flat ground (testing)
 		float rms = r / 3.6;
 		float cand = Tn + d / max(rms, 1e-6);
-		if (cand < best) { best = cand; best_r = rms; best_o = org; }
+		if (cand < best) { best = cand; best_r = rms; best_o = org; best_ret = ret_p; }
 	}
 	imageStore(t_img, c, vec4(best));
 	if (best < NEVER) imageStore(origin_img, c, vec4(best_o));
@@ -264,6 +265,12 @@ void spread(ivec2 c) {
 			else if (scorch >= hd.canopy * 0.8) sev = 2;
 		}
 		write_info(c, I, fh, sev, (hd.grass ? 1 : 0) | (sev == 3 ? 4 : 0));
+		if (best_ret > 0.25) {
+			// spread into retardant: the fire beside it was too hot for it to hold. A running
+			// total after the crew queries (the header is cleared after the spread passes)
+			atomicAdd(stats[BREACH_AT], 1u);
+			stats[BREACH_AT + 1u] = uint(c.x) | (uint(c.y) << 16);
+		}
 	}
 }
 
@@ -366,6 +373,7 @@ void coarse_pass(ivec2 cc) {
 			imageStore(origin_img, lc, vec4(pc.t_now));
 			write_info(lc, 200.0, 0.8, 1, (hd.grass ? 1 : 0) | 2);
 			atomicAdd(stats[9], 1u);
+			stats[13] = uint(lc.x) | (uint(lc.y) << 16);   // where the latest spot landed
 			atomicMax(stats[1], uint(65535 - lc.x));
 			atomicMax(stats[2], uint(65535 - lc.y));
 			atomicMax(stats[3], uint(lc.x));
