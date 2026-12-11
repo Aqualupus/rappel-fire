@@ -57,6 +57,7 @@ var _vel := Vector3.ZERO
 var _run_a := Vector3.ZERO
 var _run_b := Vector3.ZERO
 var _run_s := 0.0
+var _run_seg: Array = []         # the [a, b] this run drops on, fixed when the run starts
 var _dropped := false
 var _aborts := 0
 var _said := {}
@@ -138,6 +139,8 @@ func task(pts: PackedVector3Array) -> void:
 		var total: float = cum[cum.size() - 1]
 		while s < total - 1.0:
 			var e := minf(s + DROP_LEN, total)
+			if total - e < DROP_LEN * 0.4:
+				e = total     # fold a short leftover into this load rather than a run of its own
 			segs.append([_at(pts, cum, s), _at(pts, cum, e)])
 			s = e
 	var plan := PackedVector3Array()
@@ -145,7 +148,8 @@ func task(pts: PackedVector3Array) -> void:
 		plan.append(sg[0])
 		plan.append(sg[1])
 	fx.set_line("air_task", fx.drape(plan if pts.size() == 1 else pts), "plan_drop")
-	if state == "hold":
+	if state == "hold" or (state == "run" and not _dropped):
+		# holding, or lined up on the old target with the load still on: go to the new one
 		state = "to_target" if loaded else "to_source"
 	elif state == "standby":
 		state = "spinup"
@@ -316,17 +320,18 @@ func _step(dt: float) -> void:
 					return
 				_aborts = 0
 				state = "run"
+				_run_seg = [a, b]
 				_run_a = lineup
 				_run_b = b + dir * 120.0
 				_run_s = 0.0
 				_dropped = false
 		"run":
-			var sg: Array = segs[seg_i % segs.size()] if not segs.is_empty() else [_run_a, _run_b]
-			var a: Vector3 = sg[0]
-			var b: Vector3 = sg[1]
-			_fly(_run_b, _run_agl(global_position), RUN_SPEED, dt, true)
+			var a: Vector3 = _run_seg[0]
+			var b: Vector3 = _run_seg[1]
+			var seg_len := Vector2(b.x - a.x, b.z - a.z).length()
+			var left := _fly(_run_b, _run_agl(global_position), RUN_SPEED, dt, true)
 			var along := Vector2(global_position.x - _run_a.x, global_position.z - _run_a.z).length()
-			if not _dropped and along >= 120.0 + DROP_LEN * 0.5:
+			if not _dropped and along >= 120.0 + seg_len * 0.5:
 				_dropped = true
 				_run_s = 0.0
 				fire.water_drop(a, b, DROP_HALF, LOAD_L / (DROP_LEN * DROP_HALF * 2.0), KNOCK_KW)
@@ -340,9 +345,11 @@ func _step(dt: float) -> void:
 				elif drops % 10 == 0:
 					message.emit("%s: %d drops, %s on the fire." % [CALLSIGN, drops, _litres_text()], 0)
 			_run_s += dt
-			if _dropped and along >= 200.0 + DROP_LEN:
-				seg_i += 1
-				state = "to_source"
+			# run out past the drop to the end of the run line, however short the segment was
+			if left < 5.0:
+				if _dropped:
+					seg_i += 1
+				state = "to_source" if not loaded else ("to_target" if not segs.is_empty() else "hold")
 		"hold":
 			var c := _fire_point()
 			var orbit := c + Vector3(cos(fire.t_now * 0.02), 0, sin(fire.t_now * 0.02)) * 500.0

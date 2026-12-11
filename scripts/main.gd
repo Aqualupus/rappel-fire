@@ -23,7 +23,7 @@ extends Node3D
 ##   --autotrack              test: with --automode=edge, switch to tracking dead edge when no live edge is left
 ##   --automode=attack        ...or direct-attack a ring hugging the fire edge (edge: work the open edge; burn: back burn)
 ##   --camcrew=dist,yaw,pitch aim the camera at the crew before the shot
-##   --autoair / --noair      test: task the bucket heli onto the head every 10 min / don't send it
+##   --autoair[=len] / --noair  test: task the bucket heli onto a line (default 120 m) across the head every 10 min / don't send it
 ##   --airrefuel=H            test: send the bucket heli to refuel early at hour H (autoair waits 1 h)
 ##   --slopetest              test (sandbox): light fires on lee and windward forest slopes, then (with --ff)
 ##                            print how far each ran uphill and downhill. --nospot: no embers; --noshelter: old wind model
@@ -370,7 +370,8 @@ func _head_line() -> Array:
 	c = o
 	var dn := (hot - c).normalized() if hot.distance_to(c) > 1.0 else Vector2(0, 1)
 	var hp := hot + dn * 12.0
-	var side := Vector2(-dn.y, dn.x) * 60.0
+	var half := 60.0 if str(args.get("autoair", "")).to_float() <= 0.0 else str(args.autoair).to_float() * 0.5
+	var side := Vector2(-dn.y, dn.x) * half
 	return [Vector3(hp.x - side.x, 0, hp.y - side.y), Vector3(hp.x + side.x, 0, hp.y + side.y)]
 
 func _auto_ring() -> void:
