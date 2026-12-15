@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.9.1 (15 Dec 2026): How to play and credits
 - **How to play** (the job, orders and keys, reading the fire) on the title screen and in the pause menu.
 - **Credits** with data sources and licences, and this changelog: click the version under the title buttons.
 
