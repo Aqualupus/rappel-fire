@@ -120,7 +120,7 @@ func _build_title() -> Control:
 	_continue_lbl = UiTheme.small("", UiTheme.MUTED, 14)
 	_continue_lbl.custom_minimum_size = Vector2(0, 0)
 	col.add_child(_continue_lbl)
-	for b in [["New incident", _on_new_incident], ["Free play (sandbox)", _on_sandbox], ["Settings", open_settings], ["Quit", _on_quit]]:
+	for b in [["New incident", _on_new_incident], ["Tutorial", _on_tutorial], ["Free play (sandbox)", _on_sandbox], ["Settings", open_settings], ["Quit", _on_quit]]:
 		var btn := _button(b[0], b[1])
 		col.add_child(btn)
 		if _title_first == null:
@@ -147,6 +147,10 @@ func _button(text: String, cb: Callable) -> Button:
 
 func _on_new_incident() -> void:
 	main.open_setup()
+
+
+func _on_tutorial() -> void:
+	main.start_tutorial()
 
 
 func _on_continue() -> void:

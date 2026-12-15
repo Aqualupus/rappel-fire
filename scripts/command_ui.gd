@@ -32,6 +32,7 @@ var task_lbl: Label
 var contain_lbl: Label
 var air_lbl: Label
 var air_chk: CheckBox
+var brief_new_btn: Button
 var air_btn: Button
 var ref_btn: Button
 var bomb_lbl: Label
@@ -106,6 +107,7 @@ func setup(m: Node) -> void:
 	ni.focus_mode = Control.FOCUS_NONE
 	ni.pressed.connect(_new_incident)
 	br.add_child(ni)
+	brief_new_btn = ni
 	if main.menu:
 		rating_pick.visible = false   # the setup screen picks the weather
 
@@ -316,6 +318,16 @@ func set_resources(heli: bool, tankers: bool) -> void:
 	load_btn.get_parent().visible = tankers
 	tool_btns["drop"].visible = heli
 	tool_btns["bomb"].visible = tankers
+
+
+func set_tutorial(on: bool) -> void:
+	## The tutorial fixes the incident: no weather pick, no new incident, and 331 is
+	## requested later in the lesson rather than with the crew.
+	if on:
+		air_chk.button_pressed = false
+		air_chk.visible = false
+	rating_pick.visible = not on and main.menu == null
+	brief_new_btn.visible = not on
 
 
 func _new_incident() -> void:

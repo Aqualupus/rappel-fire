@@ -19,6 +19,8 @@ extends Node3D
 ##   --menutest               test (with --menu): walk title -> incident -> pause -> title -> sandbox, printing states
 ##   --sandbox                free play instead of an incident
 ##   --incident=High          incident on a generated day of this rating (with --seed)
+##   --tutorial[=step]       start the guided tutorial (optionally at a step id, see scripts/tutorial.gd)
+##   --tutorialtest [--tutorialstop=step]  test: the tutorial plays itself (with --shot)
 ##   --autoplay=R             test: insert the crew upwind and cut a ring of radius R m around the fire
 ##   --autotrack              test: with --automode=edge, switch to tracking dead edge when no live edge is left
 ##   --automode=attack        ...or direct-attack a ring hugging the fire edge (edge: work the open edge; burn: back burn)
@@ -60,6 +62,7 @@ var bombers: Bombers
 var incident: Incident
 var cmd: CommandUi
 var menu: MenuRoot
+var tutorial: Tutorial
 var menu_mode := false
 var _auto_r := 0.0
 var sun: DirectionalLight3D
@@ -135,8 +138,16 @@ func _ready() -> void:
 		add_child(cmd)
 		cmd.setup(self)
 		hud.set_sandbox(false)
+		tutorial = Tutorial.new()
+		add_child(tutorial)
+		tutorial.setup(self)
 		if not menu_mode:
-			incident.start(str(args.get("incident", "High")), int(args.get("seed", randi() % 100000)))
+			if args.has("tutorial") or args.has("tutorialtest"):
+				# test: the guided first incident (--tutorial=<step id> jumps in; --tutorialtest plays itself)
+				tutorial.auto = args.has("tutorialtest")
+				start_tutorial(str(args.tutorial) if args.get("tutorial") is String else "")
+			else:
+				incident.start(str(args.get("incident", "High")), int(args.get("seed", randi() % 100000)))
 	if menu_mode:
 		enter_title()
 		if args.has("pausemenu"):
@@ -466,6 +477,8 @@ func enter_title() -> void:
 	_play_ui(false, false)
 	if cmd:
 		cmd._pick_tool("")
+	if tutorial:
+		tutorial.stop()
 	hud.ignite_btn.button_pressed = false
 	incident.stop()
 	set_overlay(0)
@@ -485,6 +498,7 @@ func open_setup(c := {}) -> void:
 	get_tree().paused = false
 	_play_ui(false, false, true)
 	cmd._pick_tool("")
+	tutorial.stop()
 	incident.stop()
 	fire.reset_fire(true)
 	fire.speed_i = 0
@@ -501,6 +515,7 @@ func open_setup(c := {}) -> void:
 func start_incident(c: Dictionary) -> void:
 	c = Incident.full_cfg(c)
 	SetupScreen.save_last(c)
+	tutorial.stop()
 	_play_ui(true, true)
 	hud.set_sandbox(false)
 	menu._show("play")
@@ -511,11 +526,28 @@ func start_incident(c: Dictionary) -> void:
 
 func restart_incident() -> void:
 	cmd._pick_tool("")
+	cmd.result_panel.visible = false
+	if tutorial.active:
+		tutorial.begin()
+		return
 	incident.start_cfg(incident.cfg)
+
+
+func start_tutorial(at := "") -> void:
+	## The guided first incident (scripts/tutorial.gd); doesn't touch "Continue last setup".
+	_play_ui(true, true)
+	hud.set_sandbox(false)
+	if menu:
+		menu._show("play")
+	cmd._pick_tool("")
+	cmd.result_panel.visible = false
+	tutorial.begin(at)
 
 
 func start_sandbox() -> void:
 	_play_ui(true, false)
+	if tutorial:
+		tutorial.stop()
 	incident.stop()
 	hud.set_sandbox(true)
 	menu._show("play")
@@ -644,6 +676,17 @@ func _shoot(path: String) -> void:
 	print("trees: ", trees.trees_total, " in ", trees.tiles.size(), " tiles")
 	if args.has("autoplay"):
 		await _autoplay_start()
+	if args.has("tutorialtest"):
+		# play the tutorial through its auto actions, to the end or --tutorialstop=<step id>
+		var stop_at := str(args.get("tutorialstop", ""))
+		var t0 := Time.get_ticks_msec()
+		while tutorial.active and not tutorial._failed and Time.get_ticks_msec() - t0 < 480000:
+			if stop_at != "" and tutorial.steps[tutorial.i].id == stop_at:
+				break
+			await get_tree().process_frame
+		print("tutorial test: %s at %s, %.1f ha, line %d m, tracked %d m, %s" % [
+			tutorial.steps[tutorial.i].id if tutorial.active else "finished", Weather.clock(fire.w.hour),
+			fire.burnt_ha(), int(crew.line_m), int(crew.track_m), incident.state])
 	if args.has("wetat"):
 		fire.turbo_to = fire.t_now + float(args.wetat) * 3600.0
 		while fire.t_now < fire.turbo_to:
