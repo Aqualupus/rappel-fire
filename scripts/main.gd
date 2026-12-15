@@ -163,6 +163,15 @@ func _ready() -> void:
 			menu.open_settings()
 			if args.settings is String:
 				(menu.settings_screen.find_children("*", "TabContainer", true, false)[0] as TabContainer).current_tab = int(args.settings)
+		if args.has("info"):
+			# test (with --menu): --info=howto[:tab] or --info=credits[:tab]
+			var parts := str(args.info).split(":")
+			var tab := int(parts[1]) if parts.size() > 1 else 0
+			if parts[0] == "credits":
+				menu.open_credits(tab)
+			else:
+				menu.open_how_to()
+				(menu.info_screen.find_children("*", "TabContainer", true, false)[0] as TabContainer).current_tab = tab
 		if args.has("setup"):
 			# test: open the setup screen, optionally from an incident code (--setup=RF-...)
 			var c := SetupScreen.decode(str(args.setup), Weather.recorded_days(), data) if args.setup is String else {}

@@ -13,6 +13,8 @@ var main: Node
 var mode := "loading"          # loading, title, setup, play, pause
 var setup_screen: SetupScreen
 var settings_screen: SettingsScreen
+var info_screen: InfoScreen
+var _info_from: Button        # the button to give focus back to when the info screen closes
 var _continue_btn: Button
 var _continue_lbl: Label
 var _t := 0.0
@@ -49,6 +51,12 @@ func setup(m: Node) -> void:
 	setup_screen.back_pressed.connect(func(): main.enter_title())
 	add_child(settings_screen)
 	settings_screen.setup(main)
+	info_screen = InfoScreen.new()
+	info_screen.theme = th
+	info_screen.visible = false
+	info_screen.closed.connect(func(): if _info_from: _info_from.grab_focus())
+	add_child(info_screen)
+	info_screen.setup(main)
 
 	_cover = ColorRect.new()
 	_cover.color = Color(0.03, 0.035, 0.04)
@@ -120,7 +128,8 @@ func _build_title() -> Control:
 	_continue_lbl = UiTheme.small("", UiTheme.MUTED, 14)
 	_continue_lbl.custom_minimum_size = Vector2(0, 0)
 	col.add_child(_continue_lbl)
-	for b in [["New incident", _on_new_incident], ["Tutorial", _on_tutorial], ["Free play (sandbox)", _on_sandbox], ["Settings", open_settings], ["Quit", _on_quit]]:
+	for b in [["New incident", _on_new_incident], ["Tutorial", _on_tutorial], ["Free play (sandbox)", _on_sandbox],
+			["How to play", open_how_to], ["Settings", open_settings], ["Credits", open_credits], ["Quit", _on_quit]]:
 		var btn := _button(b[0], b[1])
 		col.add_child(btn)
 		if _title_first == null:
@@ -129,7 +138,15 @@ func _build_title() -> Control:
 	var fill := Control.new()
 	fill.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.add_child(fill)
-	col.add_child(UiTheme.small("v%s" % ProjectSettings.get_setting("application/config/version", "dev"), UiTheme.MUTED, 15))
+	var ver := Button.new()
+	ver.flat = true
+	ver.text = "v%s  ·  What's new" % ProjectSettings.get_setting("application/config/version", "dev")
+	ver.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	ver.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	ver.add_theme_font_size_override("font_size", 15)
+	ver.add_theme_color_override("font_color", UiTheme.MUTED)
+	ver.pressed.connect(func(): open_credits(1))
+	col.add_child(ver)
 	col.add_child(UiTheme.small("Terrain, vegetation and fire history © State of Victoria (DEECA), CC BY 4.0", Color(UiTheme.MUTED, 0.7), 13))
 	return root
 
@@ -207,7 +224,7 @@ func _build_pause() -> Control:
 	gap.custom_minimum_size = Vector2(0, 14)
 	v.add_child(gap)
 	for b in [["Resume", resume], ["Restart incident", _on_restart], ["New incident", _on_pause_new],
-			["Settings", open_settings], ["Quit to title", _on_to_title], ["Quit to desktop", _on_quit]]:
+			["Settings", open_settings], ["How to play", open_how_to], ["Quit to title", _on_to_title], ["Quit to desktop", _on_quit]]:
 		var btn := _button(b[0], b[1])
 		_pause_btns[b[0]] = btn
 		v.add_child(btn)
@@ -225,6 +242,17 @@ func open_pause() -> void:
 
 func open_settings() -> void:
 	settings_screen.open()
+
+
+func open_how_to() -> void:
+	_info_from = get_viewport().gui_get_focus_owner() as Button
+	info_screen.open("How to play", InfoScreen.how_to_pages())
+
+
+func open_credits(tab := 0) -> void:
+	_info_from = get_viewport().gui_get_focus_owner() as Button
+	info_screen.open("Credits", InfoScreen.credits_pages())
+	(info_screen.find_children("*", "TabContainer", true, false)[0] as TabContainer).current_tab = tab
 
 
 func _on_settings_closed() -> void:
@@ -276,6 +304,10 @@ func _input(e: InputEvent) -> void:
 		return
 	if settings_screen.visible:
 		settings_screen.close()
+		get_viewport().set_input_as_handled()
+		return
+	if info_screen.visible:
+		info_screen.close()
 		get_viewport().set_input_as_handled()
 		return
 	match mode:
